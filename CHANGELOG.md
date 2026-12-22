@@ -5,9 +5,9 @@ One package, `fabric-search`, replaces `fabric-vecindex`, `fabric-vecsearch-prev
 - **Ingestion.** `build_index` replaces indexers and skillsets. It fills a new table and swaps it in at once, embeds only changed text, and runs Python functions marked with `@skill`.
 - **Identity.** `user_id=` filters by a user's permissions with the application's identity; `user_token=` and `user_assertion=` run the query as the user. A user argument without a value is an error and never searches as the application.
 - **Row-level security (breaking).** Users can no longer read the vector index tables, whose rows carried no permissions; their queries compare the rows they may read. Groups and sensitivity labels are enforced by the Eventhouse too. Run `enable_row_level_security` again after the upgrade.
-- **Samples and guides** for a Foundry hosted agent and for a private network.
+- **Samples and guides** for a Foundry hosted agent and for a private network. The architecture guide starts with a diagram of the components, and a website publishes the guides.
 - **Fixes.** `OnBehalfOf(client_certificate_path=)` passed the path to azure-identity instead of the certificate. `relevance_report` measures keyword search also on indexes whose default is hybrid.
-- **Removed.** Connections to Azure AI Search, the HTTP server and its MCP endpoint, Shaper, Merge and Conditional skills, and the preview switch.
+- **Removed.** Connections to Azure AI Search, the HTTP server and its MCP endpoint, Shaper, Merge and Conditional skills, the Rust kernels of `fvx-perf` (NumPy does their work), and the preview switch.
 ## Unreleased
 ### Review fixes: Lakehouse overwrite, Eventhouse clean-up, CI
 - **Lakehouse source overwrite.** In `cdf` mode, overwriting the source with the same ids no longer makes `search`, `incremental_index` and `maintain` fail: a delete plus one insert in one commit is an update. An id with several new rows in one commit is left out and reported instead of blocking every search (Spark and Spark-free stores).

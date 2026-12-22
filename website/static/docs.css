@@ -1,0 +1,5 @@
+/* The guides: small additions to the Furo theme. */
+.content { width: 56em; }
+.mermaid { background: none; border: 0; padding: 0; text-align: center; }
+.mermaid:not([data-processed]) { visibility: hidden; }
+table.docutils td, table.docutils th { vertical-align: top; }

@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fabric-search: hybrid AI search inside Microsoft Fabric</title>
+<meta name="description" content="Open-source Python library that adds vector, keyword and hybrid search, reranking and per-user permissions to a Microsoft Fabric Eventhouse or Lakehouse.">
+<meta property="og:title" content="Hybrid AI search, inside Microsoft Fabric">
+<meta property="og:description" content="An open-source Python library with features like those of Azure AI Search. Your documents and their index stay in your workspace.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="{{ html_baseurl }}">
+<link rel="canonical" href="{{ html_baseurl }}">
+<link rel="icon" href="_static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="_static/site.css">
+</head>
+<body>
+<a class="skip" href="#content">Skip to the content</a>
+<header class="top">
+  <a class="brand" href="{{ pathto('index') }}"><img src="_static/favicon.svg" alt="" width="28" height="28">fabric-search</a>
+  <nav aria-label="Main">
+    <a href="#how">How it works</a>
+    <a href="#compare">Compare</a>
+    <a href="#speed">Speed</a>
+    <a href="#security">Security</a>
+    <a href="{{ pathto('README') }}">Docs</a>
+    <a href="{{ repository }}">GitHub</a>
+  </nav>
+</header>
+
+<main id="content">
+<section class="hero">
+  <div>
+    <h1>Hybrid AI search, inside Microsoft&nbsp;Fabric</h1>
+    <p class="lead">fabric-search is an open-source Python library that gives a Fabric Eventhouse or Lakehouse the kind of search you know from Azure AI Search: vector, keyword and hybrid search, reranking, and results limited to what each person may read. Your documents and their index stay in your workspace, and there is no search service to run.</p>
+    <p class="actions">
+      <a class="button" href="{{ pathto('docs/search/01-getting-started') }}">Get started</a>
+      <a class="button quiet" href="{{ pathto('README') }}">Read the docs</a>
+    </p>
+  </div>
+  <pre class="code"><code>{% filter python %}
+from azure.identity import DefaultAzureCredential
+from fabric_search import SearchClient
+from fabric_search.identity import trust_kusto_hosts
+
+host = "xxxx.kusto.fabric.microsoft.com"
+trust_kusto_hosts(host)
+client = SearchClient(
+    f"https://{host}", "support_articles",
+    DefaultAzureCredential(), database="VectorsDB")
+
+results = client.search(
+    "I can't sign in", mode="hybrid",
+    filter="category eq 'account'", top=5)
+for doc in results:
+    print(doc["@search.score"], doc["title"])
+{% endfilter %}</code></pre>
+</section>
+
+<p class="status"><strong>Beta {{ release }}.</strong> The automated tests pass against a simulated Eventhouse. It has not been run on a live Fabric workspace yet, so try it on test data first. It is not a Microsoft product.</p>
+
+<section id="why">
+  <h2>Why it exists</h2>
+  <p>An Eventhouse can store embeddings and compare them, but Microsoft's documentation describes no vector index and no keyword ranking for it (December 2026). Teams that need both often copy their documents into a search service. They then keep two copies in step, secure both and pay for both. fabric-search puts the search where the data already is.</p>
+  <dl class="grid three">
+    <div><dt>Keep the data in Fabric</dt><dd>The index is a set of tables in your own Eventhouse. Text goes only to the models you configure, which embed it, rerank it or write an answer.</dd></div>
+    <div><dt>Feel familiar</dt><dd>Fields, OData filters, facets, scoring profiles and result names follow Azure AI Search, so most of what you know carries over.</dd></div>
+    <div><dt>Respect permissions</dt><dd>A search can run for a named user. It then returns only the documents that this user may read.</dd></div>
+  </dl>
+</section>
+
+<section id="features">
+  <h2>What you get</h2>
+  <dl class="grid three">
+    <div><dt>Search</dt><dd>Vector, keyword (BM25) and hybrid search, OData filters, facets, highlights, suggestions, synonyms and Lucene syntax.</dd></div>
+    <div><dt>Rank</dt><dd>Reranking with a small model in your process, an ONNX cross-encoder or your chat model. Scoring profiles, captions and answers.</dd></div>
+    <div><dt>Build</dt><dd>One call indexes a Lakehouse table, an Eventhouse table or files. It splits the text, runs your own Python functions, and embeds only what changed.</dd></div>
+    <div><dt>Answer</dt><dd>Knowledge bases plan the searches for an agent. They return passages, or an answer that cites them.</dd></div>
+    <div><dt>Compress</dt><dd>8-bit or 1-bit copies of the vectors cut the data that a search scans. The originals then rescore the best matches.</dd></div>
+    <div><dt>Develop</dt><dd>The same client can keep a small index in memory, so you can write and test code without Fabric.</dd></div>
+  </dl>
+  <p><a href="{{ pathto('docs/search/12-feature-matrix') }}">Every feature, where it runs, and the test that covers it</a></p>
+</section>
+
+<section id="how">
+  <h2>How it works</h2>
+  <p>The library runs inside your agent, app or notebook. The diagram shows a Microsoft Foundry agent that answers with the permissions of the person who asks. The box of the hosted agent shows the Python code that does it.</p>
+  <figure class="diagram">
+    <pre class="mermaid">{{ diagram | e }}</pre>
+    <figcaption>The <a href="{{ pathto('docs/02-architecture') }}">architecture guide</a> describes each part in text.</figcaption>
+  </figure>
+  <ol class="grid three steps">
+    <li><strong>Build.</strong> A notebook or job reads the source, embeds new text and swaps in a new table. Searches use the old table until then.</li>
+    <li><strong>Search.</strong> One KQL query combines vector search, keyword search, filters and permissions.</li>
+    <li><strong>Answer.</strong> Your agent, or the library, writes the answer from passages that the user may read.</li>
+  </ol>
+  <p>A Foundry agent can also reach an Eventhouse through Microsoft's own MCP server, which is in preview. That route skips this library and its permission filter. <a href="{{ pathto('docs/search/07-foundry-hosted-agent') }}#mcp-from-foundry">Compare the two routes</a></p>
+</section>
+
+<section id="compare">
+  <h2>Compared with Azure AI Search</h2>
+  <p>Azure AI Search, which Microsoft now calls <a href="https://learn.microsoft.com/en-us/azure/search/search-what-is-azure-search">Foundry IQ (Azure AI Search)</a>, is a managed service. fabric-search is a library that uses the Eventhouse you already have.</p>
+  <h3>Features in both</h3>
+  <ul class="ticks">
+    <li>Vector, BM25 keyword and hybrid search, fused by reciprocal rank</li>
+    <li>OData filters, facets, sorting, paging and highlights</li>
+    <li>Lucene syntax, analyzers, synonyms and suggestions</li>
+    <li>Reranking, captions, answers and scoring profiles</li>
+    <li>Splitting and embedding of documents</li>
+    <li>8-bit and 1-bit vector compression with rescoring</li>
+    <li>Knowledge bases that plan searches and cite sources</li>
+    <li>Permission fields for users and groups</li>
+  </ul>
+  <h3>Differences</h3>
+  <div class="scroll" tabindex="0" role="region" aria-label="Differences between fabric-search and Azure AI Search">
+  <table>
+    <thead><tr><td></td><th scope="col">fabric-search</th><th scope="col">Azure AI Search</th></tr></thead>
+    <tbody>
+    <tr><th scope="row">What it is</th><td>A Python library, in beta</td><td>A managed Azure service with an SLA</td></tr>
+    <tr><th scope="row">Where the index is</th><td>In tables of your Eventhouse or Lakehouse</td><td>In a separate service that you load. Some sources can be read at query time instead</td></tr>
+    <tr><th scope="row">What it reads in Fabric</th><td>Lakehouse tables, Eventhouse tables and OneLake files</td><td>OneLake files. Its <a href="https://learn.microsoft.com/en-us/azure/search/search-how-to-index-onelake-files">OneLake indexer</a> does not read Delta tables</td></tr>
+    <tr><th scope="row">Vector index</th><td>Groups of vectors trained with e-means, which is experimental</td><td>An <a href="https://learn.microsoft.com/en-us/azure/search/vector-search-ranking">HNSW graph</a> kept in memory, or exact search</td></tr>
+    <tr><th scope="row">Changing a document</th><td>Needs a rebuild of the index. New documents can be added at any time</td><td>Single documents can be added, changed and deleted at any time</td></tr>
+    <tr><th scope="row">Reranking model</th><td>Runs in your process or on your own deployment</td><td>Microsoft's semantic ranker, managed for you</td></tr>
+    <tr><th scope="row">Text from files</th><td>HTML, Word, PowerPoint and PDF, then your own Python code</td><td>More formats, and built-in skills such as OCR and translation</td></tr>
+    <tr><th scope="row">Permissions of the source</th><td>You fill the permission fields</td><td>Can be <a href="https://learn.microsoft.com/en-us/azure/search/search-document-level-access-overview">read from SharePoint, Blob Storage and Data Lake Storage</a></td></tr>
+    <tr><th scope="row">Languages</th><td>Python</td><td>REST, .NET, Java, JavaScript and Python</td></tr>
+    <tr><th scope="row">What you pay for</th><td>Fabric capacity and model calls</td><td>The service and model calls</td></tr>
+    <tr><th scope="row">Support</th><td>Community, MIT licence</td><td>Microsoft</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <h3>Which one to choose</h3>
+  <dl class="grid three">
+    <div><dt>Azure AI Search</dt><dd>For production systems that need an SLA and support, frequent changes to single documents, or clients in other languages.</dd></div>
+    <div><dt>fabric-search</dt><dd>For documents that already live in Fabric, when a second copy is a problem and you can test a beta.</dd></div>
+    <div><dt>A Fabric database</dt><dd>SQL database and Cosmos DB in Fabric have vector indexes of their own. Use them for data that an app changes all day. <a href="{{ pathto('docs/01-when-to-use') }}">See the decision table</a></dd></div>
+  </dl>
+</section>
+
+<section id="speed">
+  <h2>What speed to expect</h2>
+  <p class="note"><strong>These are expectations, not benchmark results.</strong> fabric-search has not been measured on Fabric. The numbers come from a model, and the comparison with Azure AI Search comes from how the two indexes work. Measure both with your own data before you decide.</p>
+  <h3>Searching a vector column</h3>
+  <p>Without an index, an Eventhouse compares the question with every vector. With the e-means index it compares the question only with the nearest groups.</p>
+  <div class="scroll" tabindex="0" role="region" aria-label="Modelled search time">
+  <table class="bars">
+    <caption>Modelled median time of one search with 1,536 dimensions on about 8 nodes</caption>
+    <thead><tr><th scope="col">Vectors</th><th scope="col">Compare every vector</th><th scope="col">Compare the nearest groups</th></tr></thead>
+    <tbody>
+    {%- for vectors, exact, indexed in speed[:-1] %}
+    <tr><th scope="row">{{ vectors }}</th>
+      <td><span class="bar slow" style="--w:{{ (exact / 10) | round(1) }}%"></span>{{ "%.0f ms" | format(exact) }}</td>
+      <td><span class="bar" style="--w:{{ (indexed / 10) | round(1) }}%"></span>{{ "%.0f ms" | format(indexed) }}</td></tr>
+    {%- endfor %}
+    </tbody>
+  </table>
+  </div>
+  {%- set vectors, exact, indexed = speed[-1] %}
+  <p>With {{ vectors }} vectors the difference grows: {{ "%.0f" | format(exact / 1000) }} seconds to compare every vector, {{ "%.2f" | format(indexed / 1000) }} seconds with the index.</p>
+  <p>The model starts from <a href="https://techcommunity.microsoft.com/blog/azuredataexplorer/optimizing-vector-similarity-search-on-azure-data-explorer-%E2%80%93-performance-update/4033082">Microsoft's benchmark of Azure Data Explorer</a>, which has the same query engine as an Eventhouse. A real search first sends two small requests of about 20 to 30 ms each, and has to embed the question. <a href="{{ pathto('docs/search/11-performance') }}">How the model works, and how to measure your own index</a></p>
+  <p>We expect Azure AI Search to answer a single vector query faster. Its graph stays in memory, while every query to an Eventhouse has a start-up cost: the smallest table in that benchmark took 30 ms. There is no published figure to compare with: <a href="https://learn.microsoft.com/en-us/previous-versions/azure/search/performance-benchmarks">Microsoft's search benchmarks</a>, now archived, leave out vector queries.</p>
+  <h3>Building the index</h3>
+  <div class="scroll" tabindex="0" role="region" aria-label="How the two indexes are built">
+  <table>
+    <thead><tr><td></td><th scope="col">fabric-search</th><th scope="col">Azure AI Search</th></tr></thead>
+    <tbody>
+    <tr><th scope="row">First build</th><td>Trains the groups on a sample, then assigns every vector to one</td><td>Adds every vector to the graph</td></tr>
+    <tr><th scope="row">New documents</th><td>Found as soon as they are in the table. New rows are compared exactly until the next maintenance run</td><td>Found once they are indexed</td></tr>
+    <tr><th scope="row">Changed source</th><td>Each build reads the whole source, and embeds only the text that changed</td><td>For many sources, an indexer reads only what changed</td></tr>
+    <tr><th scope="row">Over time</th><td>The groups fit less well as topics change. A scheduled check retrains them</td><td>The graph grows with the data and needs no training</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p>We expect the groups to build faster than a graph. pgvector, a PostgreSQL extension that offers both kinds of index, <a href="https://github.com/pgvector/pgvector#ivfflat">describes the same trade</a>: groups build faster and use less memory, and a graph searches faster at the same accuracy.</p>
+  <p>e-means keeps the training short. In our synthetic test with 40,000 vectors of 64 dimensions, it trained 4 to 7 times faster than 25 rounds of standard k-means, with a lower error. In Fabric, reading and writing the table usually takes longer than the training.</p>
+</section>
+
+<section id="e-means">
+  <h2>The research: e-means</h2>
+  <div class="split">
+    <div>
+      <p>An embedding model turns text into a vector, so that texts with a similar meaning get similar vectors. That makes the search semantic. To make it fast, fabric-search sorts the vectors into groups and compares a question only with the nearest ones. e-means is the method that finds good groups.</p>
+      <p>Researchers at Meta FAIR, École des Ponts and INRIA <a href="https://arxiv.org/abs/2611.09501">published e-means in November 2026</a>. They report that it beats 25 rounds of k-means, the usual method, after 0.7 to 1.6 rounds.</p>
+      <p><strong>It is new and experimental.</strong> The paper is a preprint. Meta's <a href="https://github.com/facebookresearch/faiss/tree/main/contrib/e_means">FAISS library</a> first shipped e-means on 10 November 2026 and changed its training formula on 8 December. So after each training, fabric-search compares the index with exact search on a sample of your vectors, and sets how many groups a search reads. A validation notebook reports the accuracy on your data, and you can search exactly at any time.</p>
+      <p><a href="{{ pathto('docs/06-validation') }}">How to validate the index on your data</a></p>
+    </div>
+    <figure class="groups"><svg viewBox="0 0 460 300" role="img" aria-label="Dots in nine groups. A question lies between two of them, and only the dots of those two groups are highlighted."><circle class="group" cx="74" cy="70" r="34"/><circle class="dot" cx="56" cy="76" r="3.4"/><circle class="dot" cx="89" cy="62" r="3.4"/><circle class="dot" cx="55" cy="69" r="3.4"/><circle class="dot" cx="81" cy="87" r="3.4"/><circle class="dot" cx="59" cy="54" r="3.4"/><circle class="dot" cx="86" cy="78" r="3.4"/><circle class="dot" cx="93" cy="82" r="3.4"/><circle class="dot" cx="72" cy="65" r="3.4"/><circle class="dot" cx="99" cy="67" r="3.4"/><circle class="group" cx="196" cy="52" r="34"/><circle class="dot" cx="185" cy="36" r="3.4"/><circle class="dot" cx="198" cy="55" r="3.4"/><circle class="dot" cx="190" cy="51" r="3.4"/><circle class="dot" cx="201" cy="64" r="3.4"/><circle class="dot" cx="213" cy="55" r="3.4"/><circle class="dot" cx="175" cy="60" r="3.4"/><circle class="dot" cx="176" cy="50" r="3.4"/><circle class="dot" cx="176" cy="52" r="3.4"/><circle class="dot" cx="183" cy="56" r="3.4"/><circle class="group" cx="330" cy="64" r="34"/><circle class="dot" cx="355" cy="64" r="3.4"/><circle class="dot" cx="341" cy="46" r="3.4"/><circle class="dot" cx="325" cy="75" r="3.4"/><circle class="dot" cx="328" cy="70" r="3.4"/><circle class="dot" cx="332" cy="48" r="3.4"/><circle class="dot" cx="339" cy="51" r="3.4"/><circle class="dot" cx="352" cy="58" r="3.4"/><circle class="dot" cx="342" cy="64" r="3.4"/><circle class="dot" cx="345" cy="55" r="3.4"/><circle class="group" cx="404" cy="150" r="34"/><circle class="dot" cx="420" cy="148" r="3.4"/><circle class="dot" cx="422" cy="159" r="3.4"/><circle class="dot" cx="406" cy="137" r="3.4"/><circle class="dot" cx="416" cy="158" r="3.4"/><circle class="dot" cx="425" cy="145" r="3.4"/><circle class="dot" cx="413" cy="158" r="3.4"/><circle class="dot" cx="409" cy="154" r="3.4"/><circle class="dot" cx="407" cy="140" r="3.4"/><circle class="dot" cx="388" cy="144" r="3.4"/><circle class="group" cx="92" cy="186" r="34"/><circle class="dot" cx="100" cy="206" r="3.4"/><circle class="dot" cx="106" cy="201" r="3.4"/><circle class="dot" cx="104" cy="197" r="3.4"/><circle class="dot" cx="95" cy="199" r="3.4"/><circle class="dot" cx="114" cy="182" r="3.4"/><circle class="dot" cx="84" cy="208" r="3.4"/><circle class="dot" cx="96" cy="201" r="3.4"/><circle class="dot" cx="104" cy="170" r="3.4"/><circle class="dot" cx="112" cy="201" r="3.4"/><circle class="group near" cx="214" cy="164" r="38"/><circle class="dot near" cx="217" cy="178" r="3.4"/><circle class="dot near" cx="216" cy="148" r="3.4"/><circle class="dot near" cx="212" cy="171" r="3.4"/><circle class="dot near" cx="232" cy="176" r="3.4"/><circle class="dot near" cx="215" cy="186" r="3.4"/><circle class="dot near" cx="201" cy="178" r="3.4"/><circle class="dot near" cx="233" cy="159" r="3.4"/><circle class="dot near" cx="191" cy="152" r="3.4"/><circle class="dot near" cx="219" cy="174" r="3.4"/><circle class="group near" cx="312" cy="208" r="38"/><circle class="dot near" cx="333" cy="194" r="3.4"/><circle class="dot near" cx="312" cy="220" r="3.4"/><circle class="dot near" cx="310" cy="181" r="3.4"/><circle class="dot near" cx="321" cy="234" r="3.4"/><circle class="dot near" cx="328" cy="193" r="3.4"/><circle class="dot near" cx="304" cy="212" r="3.4"/><circle class="dot near" cx="339" cy="215" r="3.4"/><circle class="dot near" cx="314" cy="232" r="3.4"/><circle class="dot near" cx="311" cy="233" r="3.4"/><circle class="group" cx="176" cy="256" r="34"/><circle class="dot" cx="165" cy="248" r="3.4"/><circle class="dot" cx="186" cy="275" r="3.4"/><circle class="dot" cx="187" cy="261" r="3.4"/><circle class="dot" cx="154" cy="248" r="3.4"/><circle class="dot" cx="166" cy="247" r="3.4"/><circle class="dot" cx="186" cy="250" r="3.4"/><circle class="dot" cx="189" cy="257" r="3.4"/><circle class="dot" cx="170" cy="258" r="3.4"/><circle class="dot" cx="183" cy="270" r="3.4"/><circle class="group" cx="410" cy="252" r="34"/><circle class="dot" cx="402" cy="248" r="3.4"/><circle class="dot" cx="395" cy="270" r="3.4"/><circle class="dot" cx="430" cy="250" r="3.4"/><circle class="dot" cx="403" cy="234" r="3.4"/><circle class="dot" cx="413" cy="256" r="3.4"/><circle class="dot" cx="434" cy="255" r="3.4"/><circle class="dot" cx="403" cy="228" r="3.4"/><circle class="dot" cx="430" cy="255" r="3.4"/><circle class="dot" cx="389" cy="254" r="3.4"/><path class="question" d="M262 175l3.3 7.6 8.2.7-6.2 5.4 1.9 8-7.2-4.3-7.2 4.3 1.9-8-6.2-5.4 8.2-.7z"/><text x="240" y="221" text-anchor="middle">question</text></svg>
+      <figcaption>Only the highlighted groups are compared with the question.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section id="security">
+  <h2>Security: who can see what</h2>
+  <dl class="grid three">
+    <div><dt>Only what the user may read</dt><dd>The permission rule is part of every query. It covers counts, facets and scores too, so they do not reveal hidden documents.</dd></div>
+    <div><dt>No silent fallback</dt><dd>A search with an empty user id or an expired token fails. It never runs with the app's own access instead. A search that names no user finds only documents marked for everyone.</dd></div>
+    <div><dt>Enforced by the database</dt><dd>With row-level security turned on, the Eventhouse applies the same rule to every tool. Only the identities that you list see everything, such as the job that builds the index.</dd></div>
+    <div><dt>Models never choose the user</dt><dd>Your code reads the user from the request. A model never sees or picks an identity.</dd></div>
+    <div><dt>Tokens go to approved hosts</dt><dd>Your code names each Eventhouse. A configuration file cannot send a token somewhere else.</dd></div>
+    <div><dt>Private networks and own keys</dt><dd>The guides cover Fabric private links and the IP firewall. Fields that are only returned can be encrypted with your Key Vault key.</dd></div>
+  </dl>
+  <p class="note"><strong>Know the limits.</strong> A change in group membership can take 5 minutes to reach searches. Queries that run as the user compare every row they may read, which is slow on large indexes. Row-level security has to be turned on. None of this has been tested on a live tenant yet. <a href="{{ pathto('docs/search/06-identity-and-security') }}">Read the security guide</a></p>
+</section>
+
+<section id="start">
+  <h2>Try it without Fabric</h2>
+  <p>This needs Python 3.10 or later and no Azure account. It keeps a small index in memory and runs the same query planner, filters and scoring.</p>
+  <pre class="code"><code>git clone {{ repository }}
+cd Fabric-Vector-Search
+python -m pip install .</code></pre>
+  <pre class="code"><code>{% filter python %}
+from fabric_search import SearchClient
+from fabric_search.indexes import SearchIndex, SearchableField, SimpleField
+
+index = SearchIndex(name="articles", fields=[
+    SimpleField(name="id", type="Edm.String", key=True),
+    SearchableField(name="title"),
+    SimpleField(name="category", type="Edm.String", filterable=True)])
+
+client = SearchClient.from_documents(index, [
+    {"id": "1", "title": "Reset your password", "category": "account"},
+    {"id": "2", "title": "Download an invoice", "category": "billing"}])
+
+for doc in client.search("password", filter="category eq 'account'"):
+    print(doc["@search.score"], doc["title"])
+{% endfilter %}</code></pre>
+  <p class="actions"><a class="button" href="{{ pathto('docs/search/01-getting-started') }}#search-a-fabric-eventhouse">Next: search an Eventhouse</a></p>
+</section>
+</main>
+
+<footer>
+  <p>fabric-search {{ release }} is open source under the <a href="{{ repository }}/blob/main/LICENSE">MIT licence</a>. <a href="{{ repository }}/issues">Report a problem</a></p>
+  <p>This is not a Microsoft or Meta product, and neither company supports it. Microsoft, Azure, Microsoft Fabric and Microsoft Foundry are trademarks of the Microsoft group of companies. Product facts about other services were checked in December 2026.</p>
+</footer>
+<script src="_static/mermaid.min.js"></script>
+<script src="_static/diagrams.js"></script>
+</body>
+</html>

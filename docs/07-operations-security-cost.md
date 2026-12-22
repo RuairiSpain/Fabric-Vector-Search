@@ -10,6 +10,18 @@
 
 Use a Fabric **Data pipeline** with notebook activities to chain 04 then 05 and alert on failure.
 
+## Installing new versions
+A tag `v*` makes CI build and test the wheel and publish it as a GitHub release. An optional job, `deploy-fabric`, then
+copies it to `Files/wheels/` of a Lakehouse, where the notebooks in `notebooks/python` look for it. No secret is stored in
+GitHub. The job has not run yet. To turn it on:
+
+1. Create an app registration or a user-assigned managed identity in Microsoft Entra, with a federated credential for
+   `repo:<owner>/<repository>:environment:fabric-dev`.
+2. In the Fabric admin portal, allow service principals to use Fabric APIs, for a group that holds this identity.
+3. Give the identity *Contributor* on the workspace.
+4. In GitHub, create the environment `fabric-dev` with required reviewers, and the **repository** variables
+   `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `FABRIC_WORKSPACE_ID` and `FABRIC_LAKEHOUSE_ID`.
+
 ## Monitoring
 * `<src>_VecLog` / `<src>_veclog`: every build, partial index, health report and decision (JSON).
 * `<src>_VecState` / `<src>_vecstate`: version history (nlist, nprobe, watermark, baseline MSE and recall, training recipe, nprobe curve).
@@ -21,11 +33,11 @@ Use a Fabric **Data pipeline** with notebook activities to chain 04 then 05 and 
 * Sidecar tables inherit workspace or database permissions. Anyone who can read
   `<src>_VecIndex_vN` can read the (normalised) embeddings, so treat them like the source column.
   Embeddings can leak information about the text they encode.
-* Row-level security on the source table is **not** inherited by the sidecar tables. If you use
-  RLS, apply an equivalent policy to `<src>_VecIndex_vN` (each new version needs it; add it after
-  `full_index`). `<src>_VecSearchRows` joins back to the source, so the rows it returns respect the
-  source's RLS, but `<src>_VecSearch` still returns ids and scores from the index table, and anyone
-  who can read the index table can read the embeddings.
+* Row-level security on the source table is **not** inherited by the sidecar tables. A policy set with
+  `enable_row_level_security` closes them, new versions included. If you use a policy of your own, apply an equivalent one to
+  `<src>_VecIndex_vN` (each new version needs it; add it after `full_index`). `<src>_VecSearch` and
+  `<src>_VecSearchRows` check their hits against the source, so they return only rows the caller can read, sometimes
+  fewer than `k`. But anyone who can read the index table itself can read its ids and embeddings.
 * Deleted source rows are never returned by search (the search function and the Lakehouse search
   check each hit against the source). Their embeddings stay in the index table until
   `maintain()` removes them; for an erasure request, call `mgr.delete_ids(ids, purge=True)` as

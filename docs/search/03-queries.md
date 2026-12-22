@@ -7,8 +7,9 @@ for doc in results:
 ```
 
 Results are dictionaries with the selected fields plus `@search.score`, `@search.reranker_score`,
-`@search.highlights` and `@search.captions`. Nothing runs until you iterate, call `by_page()`, `get_count()`,
-`get_facets()` or `get_answers()`.
+`@search.highlights` and `@search.captions`. `search()` reads the index definition, checks the arguments and finds out
+who the user is, so mistakes in those raise at once. The search itself runs when you iterate, or call `by_page()`,
+`get_count()`, `get_facets()` or `get_answers()`.
 
 ## Search modes
 
@@ -123,6 +124,13 @@ print(results.get_facets()["category"])          # [{"value": "Luxury", "count":
 - In simple syntax `-word` always excludes the word.
 - Fuzzy matches allow one edit in an Eventhouse, two in memory.
 - Wildcards and regular expressions match the stored terms and are not analyzed.
+
+### Long texts
+
+On an index with permission fields or sensitivity labels, the text of one search may expand to at most 64 terms and 512
+clauses in an Eventhouse. Synonyms, query rewrites and `search.ismatch` filters count too. A longer text raises
+`ValueError` before the search runs. Shorten a pasted text first, let a [knowledge base](05-knowledge-bases.md) with
+`reasoning_effort="low"` plan the searches, or use `mode="vector"`, which has no such limit.
 
 ## Suggestions and autocomplete
 

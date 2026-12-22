@@ -21,7 +21,13 @@ restrictions below.
 
 ## Identities
 
-1. Give the **agent identity** *Viewer* on the one KQL database by sharing the item.
+1. Give the **agent identity** *Viewer* on the one KQL database. Share the item with it, or run the command below as a
+   database admin. With a workspace private link only the command works, because Fabric does not support item sharing there.
+
+   ```kusto
+   .add database VectorsDB viewers ('aadapp=<application id of the agent identity>;<tenant id>')
+   ```
+
 2. Give the identity of the **build job** *Admin* on the database.
 3. Remove everybody else: workspace Admins, Members and Contributors are administrators of its databases. Put the
    Eventhouse in a workspace of its own with few members.
@@ -47,7 +53,10 @@ Entra ID need outbound access.
 | Limit (December 2026) | Effect |
 |---|---|
 | F capacities only, no trial and no Premium P | |
+| Items cannot be shared, and existing shares stop working | grant database roles with `.add database` |
 | The workspace cannot contain Power BI semantic models | keep reports in another workspace |
+| The workspace cannot be in a deployment pipeline | release with Git integration or the REST API |
+| Private endpoints with addresses in `192.168.0.0/24` can be unreachable from hosted agents | use another address range |
 | Eventstream, Azure Event Hubs and queued ingestion from OneLake do not work with the Eventhouse | `build_index` writes through the query endpoint and does not use them |
 | Workspace monitoring is not available | |
 
@@ -63,5 +72,6 @@ allowed. At most 256 rules; private address ranges cannot be listed.
 [Workspace private links](https://learn.microsoft.com/en-us/fabric/security/security-workspace-level-private-links-support),
 [workspace IP firewall](https://learn.microsoft.com/en-us/fabric/security/security-workspace-level-firewall-overview),
 [private networking for Foundry agents](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/virtual-networks),
+[database roles](https://learn.microsoft.com/en-us/kusto/management/manage-database-security-roles?view=microsoft-fabric),
 [row-level security policy](https://learn.microsoft.com/en-us/kusto/management/row-level-security-policy?view=microsoft-fabric).
 These steps follow the documentation and have not been tested on a live tenant.

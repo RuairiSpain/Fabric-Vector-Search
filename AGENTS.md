@@ -66,6 +66,12 @@ python tools/pin_actions.py --check
 
 - `tests_spark` needs Java 17 or 21, `pyspark==4.0.1` and `delta-spark==4.0.0`, and takes several minutes.
 - CI (`.github/workflows/ci.yml`) also tests Python 3.10 to 3.13 and the installed wheels.
+- Website, after a change to a guide or to `website/`. A warning or a broken link fails the build:
+
+  ```bash
+  python -m pip install -r website/requirements.txt
+  python -m sphinx -M html . _site -c website -W --keep-going      # then open _site/html/index.html
+  ```
 
 ## Working rules
 
@@ -75,6 +81,10 @@ python tools/pin_actions.py --check
 - Notebooks and `kql/eventhouse_objects_example.kql` are generated. Edit the scripts in `tools/` and run them.
 - A new feature needs a row in `docs/search/12-feature-matrix.md` that names its test. `tests/test_docs.py` checks this,
   and that the code, imports and links of the guides work.
+- The website is the guides plus a landing page, `website/templates/landing.html`. Numbered guides appear in its menu by
+  themselves; other pages go into `MENU` in `website/conf.py`. The landing page repeats features, limits and speed
+  figures from the guides: change both. A merge to `main` publishes it.
+- The architecture diagram has one source, `docs/02-architecture.md`. Its boxes show real code of this package.
 - A new option goes into `DEFAULT_OPTIONS`, `docs/search/09-configuration.md` and the full alias template.
 - Pin GitHub Actions to commit SHAs. No secrets in code, options, alias files or notebooks.
 - Write docs in plain, literal language. State what was not tested on live Fabric.

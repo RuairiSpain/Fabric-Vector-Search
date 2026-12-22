@@ -4,8 +4,10 @@ State on 22 December 2026, at version 1.0.0b1. Delete finished items, and the fi
 
 ## State
 
-- The consolidation into one package is merged (pull requests 7, 8 and 9). CI passed on `main` at `2699288`, including
-  Spark and the installed wheel on Python 3.10 to 3.13.
+- The consolidation into one package is merged (pull requests 7, 8 and 9), and the Rust kernels are removed (18). CI passed
+  on `main` at `d6c6bbb`, including Spark and the installed wheel on Python 3.10 to 3.13.
+- `.github/workflows/pages.yml` publishes the website from `main`. It says in several places that nothing has run on live
+  Fabric.
 - There is no published release and no tag.
 - **Nothing has run against a live Eventhouse, Fabric workspace or Foundry project.** The unit tests use a simulated
   Eventhouse that records KQL and imitates part of its behaviour. It does not check that a real Eventhouse accepts the
@@ -29,7 +31,8 @@ Use a separate test workspace. In this order:
 7. **Private network.** The steps of `docs/search/08-private-network.md`.
 8. **Latency.** `tools/latency_bench.py`. The figures in `docs/search/11-performance.md` come from a model.
 
-Then tag `v1.0.0b1`: CI publishes a GitHub pre-release with the wheels.
+Then correct every statement that nothing has run on live Fabric (`git grep -n -i "live"` finds them in the README, the
+guides, `website/conf.py` and the landing page), and tag `v1.0.0b1`: CI publishes a GitHub pre-release with the wheel.
 
 ## The owner sets up
 
@@ -43,6 +46,9 @@ Then tag `v1.0.0b1`: CI publishes a GitHub pre-release with the wheels.
 - User mode compares every row the user may read, so it is slow on large indexes. Agent mode uses the vector index.
 - Every build reads the whole source. Only the embeddings of unchanged text are reused.
 - The accelerated OneLake shortcut in `docs/search/10-lakehouse.md` is a design that nobody has tried.
+- The Lakehouse store without Spark needs a lock between writers that the package does not include
+  (`docs/04-quickstart-lakehouse.md#without-spark`).
+- More: `docs/search/12-feature-matrix.md#not-available`.
 
 ## Small clean-ups
 

@@ -3,6 +3,8 @@
 ## Prerequisites
 * A KQL database with a table holding an id column and a **dynamic** embedding column. For
   example, the `Wiki` table from Microsoft's *Use an eventhouse as a vector database* tutorial.
+* At least 50,000 rows. `full_index` refuses a smaller table, because exact search is fast enough for it;
+  `full_index(force=True)` builds anyway.
 * Recommended: the Vector16 encoding on the embedding column. It stores bfloat16 values, cuts
   storage by 4x and speeds up `series_cosine_similarity`. It only applies to newly ingested data:
   ```kusto
@@ -22,7 +24,7 @@
    In the notebook's **setup cell**, set `TRUSTED_KUSTO_HOSTS` to the exact approved query hostname
    (without `https://`, a port, or a path). Do this in an operator-controlled cell in each Eventhouse
    notebook, not by parsing the pipeline-supplied `KUSTO_URI`. See [identity settings](07-operations-security-cost.md#security).
-2. Run it. It creates `Wiki_VecState`, `Wiki_VecLog`, `Wiki_VecIndex_v1`,
+2. Run it. It creates `Wiki_VecState`, `Wiki_VecLog`, `Wiki_VecLock`, `Wiki_VecIndex_v1`,
    `Wiki_VecCentroids_v1`, `Wiki_VecSearch`, `Wiki_VecSearchRows` and `Wiki_VecSearchExact`.
 3. Run `05_validation`.
 4. Search in KQL:
@@ -43,12 +45,15 @@
 * Very large tables: set `cfg.nlist_factor = 2` (or 4) for smaller lists.
 
 ## Removing it
+Each rebuild adds a version: drop `_v2`, `_v3` and so on as well.
 ```kusto
 .drop function Wiki_VecSearch ifexists
 .drop function Wiki_VecSearchRows ifexists
 .drop function Wiki_VecSearchExact ifexists
 .drop table Wiki_VecIndex_v1 ifexists
 .drop table Wiki_VecCentroids_v1 ifexists
+.drop function Wiki_VecAssign_v1 ifexists
 .drop table Wiki_VecState ifexists
 .drop table Wiki_VecLog ifexists
+.drop table Wiki_VecLock ifexists
 ```

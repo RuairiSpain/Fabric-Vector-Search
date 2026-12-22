@@ -42,8 +42,10 @@ client.search("salary bands", user_id=object_id)
 Foundry hosted agent, `get_request_context().user_id`). Never let the model choose it.
 
 The SDK looks up the user's groups in Microsoft Graph with the application's identity, which needs the application
-permissions `User.Read.All` and `GroupMember.Read.All`. Instead you can pass `group_ids=[...]`, or give the client an
-`identity_resolver`, a function that returns `(object id, group ids)`.
+permissions `User.Read.All` and `GroupMember.Read.All`. It keeps the group ids of a user for 5 minutes, so removing
+somebody from a group can take that long to reach their searches. Instead you can pass `group_ids=[...]`, which is used
+as it is, or give the client an `identity_resolver`, a function that returns `(object id, group ids)`; its answers are
+kept for 5 minutes too.
 
 ## Delegated mode
 
@@ -89,7 +91,8 @@ A document with empty fields is visible to nobody. Your source has to supply the
 permissions from SharePoint or OneLake.
 
 The rule is part of every query: vector and keyword search, counts, facets, suggestions, page look-ups and the
-statistics that keyword scoring uses. So scores and counts do not reveal hidden documents either.
+statistics that keyword scoring uses. So scores and counts do not reveal hidden documents either. It also limits the
+length of a keyword query: see [long texts](03-queries.md#long-texts).
 
 A third kind, `rbacScope`, holds scopes that your function `rbac_scope_resolver(user)` returns.
 
@@ -113,9 +116,10 @@ indexes.enable_row_level_security("docs", full_access_ids=[agent_object_id])
   again. Run it after builds that can bring new groups.
 - `build_index` protects the new table before it writes to it, and applies the policy again after the swap. If that
   fails, reads fail until you run `enable_row_level_security` again; they do not return unprotected rows.
-- Row-level security cannot be combined with an update policy, so the vector index must use
-  `assign_mode="scheduled"`, the default. It does not work with `rbacScope` fields, and Eventhouse does not combine it
-  with a restricted view access policy.
+- An Eventhouse refuses row-level security on a table that an update policy reads, unless that policy uses a managed
+  identity. The update policy of this SDK does not, so the vector index must use `assign_mode="scheduled"`, the default.
+  Row-level security does not work with `rbacScope` fields, and Eventhouse does not combine it with a restricted view
+  access policy.
 
 `disable_row_level_security` removes the policies.
 
@@ -174,10 +178,11 @@ documents is missing, restore it from the backup. Do not start a new key.
 |---|---|
 | Injection through a query or filter | values are escaped, names are checked against the index, vectors are query parameters |
 | A made-up user | the id comes from Microsoft Graph or Eventhouse with the user's own token, or from your code; the SDK does not read unverified token claims |
-| One user's results shown to another | nothing that depends on a user is cached or resumable |
+| One user's results shown to another | results, embeddings and rerank scores of a user's search are not cached, and its pages cannot be resumed; only the user's group ids are kept, for 5 minutes |
 | Queries that do not use the SDK | database permissions, row-level security, and the [network](08-private-network.md) |
 | A token sent to the wrong host | hosts are approved in code, tokens are requested for that host, redirects are not followed |
 | Copies of the storage | encrypted fields |
 
-An Eventhouse cannot tell which program sends a query. A person with *Viewer* can use any KQL tool. Limit what such a
-query returns with row-level security, and who can connect with permissions and the network.
+An Eventhouse cannot tell which program sends a query. A person with *Viewer* can use any KQL tool, and an agent can use
+the [Eventhouse MCP server](07-foundry-hosted-agent.md#mcp-from-foundry). Limit what such a query returns with row-level
+security, and who can connect with permissions and the network.

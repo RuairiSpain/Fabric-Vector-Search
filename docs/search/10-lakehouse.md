@@ -36,9 +36,10 @@ client.search("refund policy", vector_queries=[...], filter="category eq 'billin
 ```
 
 Vector, keyword and hybrid search, OData filters, sorting, paging, counts, permission fields and reranking work.
-Facets, suggestions, scoring profile text weights, vector compression, encryption, wildcards and regular expressions do
-not; they raise `FeatureNotSupportedError`. `fabric_search.aio` and `KnowledgeBaseClient(search_client_factory=...)`
-accept the client too.
+Keyword queries take words, phrases, `+`, `-` and boosts. These raise `FeatureNotSupportedError`: facets, suggestions,
+prefix, fuzzy, wildcard and regular expression terms, terms with a field name (`title:hotel`), `search_fields` with a part
+of the text fields, scoring profile text weights, vector compression, encryption, and writing documents.
+`fabric_search.aio` and `KnowledgeBaseClient(search_client_factory=...)` accept the client too.
 
 Spark reads the tables with the identity of the notebook. Permission fields are applied by the SDK only, so anyone who
 can open the notebook can also read the table directly.
@@ -46,8 +47,8 @@ can open the notebook can also read the table directly.
 ## Without Spark
 
 `DeltaLakehouseStore` builds and searches the same kind of index with delta-rs and DuckDB in a Fabric Python notebook,
-with int8 or binary NumPy codes. See the
-[Lakehouse quick start](../04-quickstart-lakehouse.md).
+and can store int8 or binary codes to save space. It is read-only until you supply a lock between writers. See the
+[Lakehouse quick start](../04-quickstart-lakehouse.md#without-spark).
 
 ## Accelerated shortcut
 

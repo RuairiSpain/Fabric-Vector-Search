@@ -3,6 +3,9 @@ updates:
   - package-ecosystem: pip
     directory: /
     schedule: { interval: weekly }
+  - package-ecosystem: pip
+    directory: /website
+    schedule: { interval: monthly }
   # Workflows reference actions by full commit SHA with the tag in a comment; dependabot updates both.
   - package-ecosystem: github-actions
     directory: /

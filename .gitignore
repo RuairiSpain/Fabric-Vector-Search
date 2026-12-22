@@ -13,3 +13,4 @@ derby.log
 *.so
 *.pyd
 /benchmarks/results/*.csv
+/_site/

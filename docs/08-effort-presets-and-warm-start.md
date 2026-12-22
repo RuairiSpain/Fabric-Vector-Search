@@ -2,9 +2,9 @@
 
 ## Effort presets
 
-Two settings work like the effort controls on an Azure AI Search vector field:
+Two settings work like the effort controls on a vector field in Foundry IQ (Azure AI Search):
 
-| This package | Azure AI Search (HNSW) | Trades |
+| This package | Foundry IQ (HNSW) | Trades |
 |---|---|---|
 | `build_effort` | `efConstruction` | Build time and compute against cluster quality |
 | `search_effort` | `efSearch` | Query latency against recall |
