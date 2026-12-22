@@ -3,6 +3,10 @@
 Vector, keyword and hybrid search for Microsoft Fabric. Your documents and their index stay in an Eventhouse (or a
 Lakehouse) in your own workspace, and a Python client searches them. There is no search service to run.
 
+[Website](https://ruairispain.github.io/Fabric-Vector-Search/) ·
+[Getting started](docs/search/01-getting-started.md) ·
+[Architecture diagram](docs/02-architecture.md#components)
+
 > Version 1.0.0b1, beta. It is not a Microsoft product. The tests use a simulated Eventhouse, real Spark with Delta
 > tables, and in-memory data; **it has not been run against live Fabric items yet**. Test it on your own workspace first.
 
@@ -54,7 +58,7 @@ for doc in client.search("how do I reset my password", filter="category eq 'acco
   [Eventhouse](docs/03-quickstart-eventhouse.md) and a [Lakehouse](docs/04-quickstart-lakehouse.md),
   [retraining thresholds](docs/05-reindex-policy-and-thresholds.md), [validation](docs/06-validation.md),
   [operations and cost](docs/07-operations-security-cost.md), [effort presets](docs/08-effort-presets-and-warm-start.md)
-- **Lakehouse store without Spark:** [quick start](docs/04-quickstart-lakehouse.md)
+- **Lakehouse index without Spark:** [quick start](docs/04-quickstart-lakehouse.md#without-spark)
 - **Examples:** [samples](samples) and [notebooks](notebooks)
 
 ## Repository
@@ -65,6 +69,7 @@ for doc in client.search("how do I reset my password", filter="category eq 'acco
 | `notebooks` | vector index notebooks for Spark; `notebooks/python` without Spark; `notebooks/search` for search |
 | `tests`, `tests_spark` | `python -m pytest tests`, and `python -m pytest tests_spark` with Spark and Delta |
 | `tools`, `kql`, `benchmarks` | generators, the KQL of a vector index for review, benchmarks |
+| `website` | the public website, built from `docs` |
 
 ## Licence and attribution
 
