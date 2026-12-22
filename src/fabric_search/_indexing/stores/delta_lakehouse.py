@@ -11,7 +11,7 @@ Works with VectorIndexManager like the other stores:
 Differences from SparkLakehouseStore:
 * runs in a Fabric *Python* notebook (single node, 2-64 vCores) - no Spark session to start or pay for
 * reads with DuckDB over the Delta table's Arrow dataset, writes / merges / deletes with delta-rs
-* math in Rust (fabric_search_native) when installed, else NumPy
+* math in NumPy
 * index rows are written sorted by cluster_id: no OPTIMIZE ZORDER pass
 * compressed storage (vector_codec) with optional rescoring, and Matryoshka truncation
 
@@ -22,7 +22,7 @@ column (and `rescore binary` when keep_original is set), which only this store c
 
 Deletion vectors: delta-rs cannot write to tables with deletion vectors. Index tables are created
 by this store with delta.enableDeletionVectors=false. The SOURCE table is only read; preflight()
-reports whether it uses deletion vectors (see docs/native/08-limitations-and-risks.md).
+reports whether it uses deletion vectors.
 """
 from __future__ import annotations
 
@@ -42,9 +42,8 @@ from ..state import IndexState, to_json, utcnow
 from .base import IndexBusyError, StaleStateError, VectorStore
 from ..vectors import l2_normalize
 
-from ..._native import kernels as K
-from ..._native._backend import backend_info, configure_threads
 from ..codecs import Codec, rescore_codec
+from ..kernels import assign, l2_normalize, score_f32
 from .delta_config import DeltaStoreConfig
 from .layout import SortedSpill
 from ..memory_ivf import MemoryIVF
@@ -73,8 +72,6 @@ class DeltaLakehouseStore(VectorStore):
         if change_mode == "column" and not change_column:
             raise ValueError("change_mode='column' needs change_column")
         self.perf = config or DeltaStoreConfig()
-        if self.perf.threads:
-            configure_threads(self.perf.threads)
         if io is None:
             from .onelake import fabric_storage_options
             io = DeltaRsIO(storage_options or fabric_storage_options, threads=self.perf.threads)
@@ -186,7 +183,7 @@ class DeltaLakehouseStore(VectorStore):
     # ------------------------------------------------------------------ preflight
     def preflight(self) -> dict:
         """Checks before the first build: table readable, vector column shape, CDF, deletion vectors."""
-        rep = {"source": self.src, "backend": backend_info()}
+        rep = {"source": self.src, "backend": {"backend": "numpy"}}
         rep["exists"] = self.io.exists(self.src)
         if not rep["exists"]:
             rep["ok"] = False
@@ -274,7 +271,7 @@ class DeltaLakehouseStore(VectorStore):
         return codec
 
     def _encode_rows(self, ids, x, centroids, codec: Codec) -> Batch:
-        _, lab = K.assign(x, centroids, self.metric)
+        _, lab = assign(x, centroids, self.metric)
         rows = {"id": ids, "cluster_id": lab.astype(np.int32),
                 self.code_col: x if self.code_col == "embedding" else codec.encode(x)}
         rc = rescore_codec(self.perf.keep_original, x.shape[1])
@@ -421,7 +418,7 @@ class DeltaLakehouseStore(VectorStore):
         state.activated_at = utcnow().isoformat()
         state.extra = dict(state.extra or {})
         state.extra["perf"] = self.perf.as_dict()
-        state.extra["kernels"] = backend_info()["backend"]
+        state.extra["kernels"] = "numpy"
         state.extra["layout"] = getattr(self, "_last_build", {})
         state.index_table = self.index_table(state.index_version)
         state.centroid_table = self.centroid_table(state.index_version)
@@ -595,7 +592,7 @@ class DeltaLakehouseStore(VectorStore):
         else:
             x = self._codec(version).decode(b["code"])
         if self.metric == "cosine" and len(x):
-            x = K.l2_normalize(x)
+            x = l2_normalize(x)
         return x
 
     def _read_cols(self) -> list:
@@ -643,7 +640,7 @@ class DeltaLakehouseStore(VectorStore):
         ids, x, _ = self._prepare_rows(b, truncate=truncate, dim=len(q))
         if not len(x):
             return pd.DataFrame({"id": [], "score": []})
-        s = K.score_f32(q, x) if self.metric == "cosine" else -((x - q) ** 2).sum(1)
+        s = score_f32(q, x) if self.metric == "cosine" else -((x - q) ** 2).sum(1)
         top = np.argsort(-s, kind="stable")[:k]
         return pd.DataFrame({"id": ids[top], "score": s[top].astype(np.float32)})
 

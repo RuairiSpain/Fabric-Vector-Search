@@ -43,7 +43,6 @@ for doc in client.search("how do I reset my password", filter="category eq 'acco
 | | `fabric_search.knowledgebases` | knowledge bases |
 | | `fabric_search.aio` | the same clients with async methods |
 | | `fabric_search.indexing` | train vector indexes; needs NumPy, and Spark or delta-rs |
-| `fabric-search-native` | – | optional Rust kernels, used automatically |
 
 ## Guides
 
@@ -55,7 +54,7 @@ for doc in client.search("how do I reset my password", filter="category eq 'acco
   [Eventhouse](docs/03-quickstart-eventhouse.md) and a [Lakehouse](docs/04-quickstart-lakehouse.md),
   [retraining thresholds](docs/05-reindex-policy-and-thresholds.md), [validation](docs/06-validation.md),
   [operations and cost](docs/07-operations-security-cost.md), [effort presets](docs/08-effort-presets-and-warm-start.md)
-- **[Rust kernels](native/README.md)** and the Lakehouse store without Spark
+- **Lakehouse store without Spark:** [quick start](docs/04-quickstart-lakehouse.md)
 - **Examples:** [samples](samples) and [notebooks](notebooks)
 
 ## Repository
@@ -63,7 +62,6 @@ for doc in client.search("how do I reset my password", filter="category eq 'acco
 | Path | |
 |---|---|
 | `src/fabric_search` | the package |
-| `native` | the Rust kernels |
 | `notebooks` | vector index notebooks for Spark; `notebooks/python` without Spark; `notebooks/search` for search |
 | `tests`, `tests_spark` | `python -m pytest tests`, and `python -m pytest tests_spark` with Spark and Delta |
 | `tools`, `kql`, `benchmarks` | generators, the KQL of a vector index for review, benchmarks |

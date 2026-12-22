@@ -24,7 +24,7 @@ from typing import Optional
 
 import numpy as np
 
-from .._native import kernels as K
+from . import kernels as K
 
 CODECS = ("float32", "bfloat16", "float16", "int8", "binary")
 LOSSY_NEEDS_RESCORE = ("int8", "binary")

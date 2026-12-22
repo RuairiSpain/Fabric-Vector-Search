@@ -39,7 +39,7 @@ Do not reverse these without asking.
 
 **Dependencies**
 - `fabric_search`, `.indexes`, `.knowledgebases` and `.aio` import with the standard library only. Import NumPy, pandas,
-  Spark and azure-identity inside functions. Rust kernels are optional and must give the same results as NumPy.
+  Spark and azure-identity inside functions.
 
 ## Where things are
 
@@ -51,11 +51,9 @@ Do not reverse these without asking.
 | `_query/` | filters, Lucene, analyzers, plan, fusion, reranking |
 | `_engines/` | Eventhouse, in-memory and Spark engines; KQL text |
 | `_ingest/` | `build_index`: readers, skills, embedding reuse, swap |
-| `_indexing/`, `_native/` | vector index training and stores; Rust or NumPy kernels |
+| `_indexing/` | vector index training, stores and NumPy kernels |
 | `_security/` | permissions, row-level security, encryption |
 | `_setup.py` | options, alias files, environment variables |
-
-The Rust source is in `native/`.
 
 ## Checks
 
@@ -67,8 +65,6 @@ python tools/pin_actions.py --check
 ```
 
 - `tests_spark` needs Java 17 or 21, `pyspark==4.0.1` and `delta-spark==4.0.0`, and takes several minutes.
-- Rust, in `native/`: `cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`,
-  `cargo test --locked -p fvx-core --release`.
 - CI (`.github/workflows/ci.yml`) also tests Python 3.10 to 3.13 and the installed wheels.
 
 ## Working rules

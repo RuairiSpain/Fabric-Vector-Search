@@ -11,8 +11,7 @@ import unittest
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 GUIDES = sorted(glob.glob(os.path.join(ROOT, "docs", "search", "*.md")))
 PAGES = GUIDES + sorted(glob.glob(os.path.join(ROOT, "docs", "*.md"))) + \
-    sorted(glob.glob(os.path.join(ROOT, "docs", "native", "*.md"))) + \
-    [os.path.join(ROOT, "native", "README.md"), os.path.join(ROOT, "README.md")] + \
+    [os.path.join(ROOT, "README.md")] + \
     sorted(glob.glob(os.path.join(ROOT, "samples", "**", "*.md"), recursive=True))
 OLD_NAMES = re.compile(r"fabric_vecsearch|fabric_vecindex|fvx_perf|experiments/|SearchTable|SearchIndexerClient|"
                        r"FABRIC_VECSEARCH|query_source_authorization|HnswAlgorithm")

@@ -5,7 +5,7 @@ State on 22 December 2026, at version 1.0.0b1. Delete finished items, and the fi
 ## State
 
 - The consolidation into one package is merged (pull requests 7, 8 and 9). CI passed on `main` at `2699288`, including
-  Spark, the Rust module and the installed wheels on Python 3.10 to 3.13.
+  Spark and the installed wheel on Python 3.10 to 3.13.
 - There is no published release and no tag.
 - **Nothing has run against a live Eventhouse, Fabric workspace or Foundry project.** The unit tests use a simulated
   Eventhouse that records KQL and imitates part of its behaviour. It does not check that a real Eventhouse accepts the
@@ -43,11 +43,10 @@ Then tag `v1.0.0b1`: CI publishes a GitHub pre-release with the wheels.
 - User mode compares every row the user may read, so it is slow on large indexes. Agent mode uses the vector index.
 - Every build reads the whole source. Only the embeddings of unchanged text are reused.
 - The accelerated OneLake shortcut in `docs/search/10-lakehouse.md` is a design that nobody has tried.
-- More: `docs/search/12-feature-matrix.md#not-available` and `docs/native/08-limitations-and-risks.md`.
 
 ## Small clean-ups
 
-- `docs/IMPLEMENTATION_PLAN.md`, `docs/09-rust-native-lakehouse-plan.md` and `REMEDIATION.md` are records of 0.x. Decide
+- `docs/IMPLEMENTATION_PLAN.md` and `REMEDIATION.md` are records of 0.x. Decide
   whether to keep them.
 - No code uses the extra `rerank-local` in `pyproject.toml`. Remove it.
 - `LICENSE` still names "fabric_vecindex contributors". The owner decides on the wording.

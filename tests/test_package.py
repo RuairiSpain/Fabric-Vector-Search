@@ -16,8 +16,7 @@ def _version(*path):
 
 def test_one_version():
     v = fabric_search.__version__
-    assert _version("pyproject.toml") == _version("native", "pyproject.toml") == v
-    assert _version("native", "Cargo.toml").replace("-beta.", "b") == v
+    assert _version("pyproject.toml") == v
 
 
 def test_client_loads_without_third_party_packages():
