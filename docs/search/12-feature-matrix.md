@@ -2,8 +2,9 @@
 
 **EH** is an index in an Eventhouse, **Spark** a Lakehouse index read by the Spark engine, **Memory** an index made with
 `from_documents`. The last column names the tests that cover the feature; `tests/test_docs.py` checks that they exist.
-The tests use a simulated Eventhouse, real Spark with Delta tables, and in-memory data. **No feature has been run
-against a live Eventhouse, Fabric workspace or Foundry project yet.**
+The tests use a simulated Eventhouse, real Spark 4.0 with Delta 4.0 tables, and in-memory data. New Fabric workspaces use
+Runtime 2.0 with Spark 4.1 and Delta 4.2, which is not tested. **No feature has been run against a live Eventhouse,
+Fabric workspace or Foundry project yet.**
 
 ## Search
 
@@ -19,7 +20,7 @@ against a live Eventhouse, Fabric workspace or Foundry project yet.**
 | Filter per vector query, similarity thresholds | ✓ | ✓ | ✓ | `test_filter_per_vector_query`, `test_prefilter_and_threshold` |
 | preFilter, postFilter, strictPostFilter | ✓ | ✓ | ✓ | `test_filtered_recall`, `test_probes_more_lists_until_the_filter_leaves_enough_rows` |
 | OData filters: comparisons, logic, lambdas, complex fields, geography | ✓ | ✓ | ✓ | `test_agrees_with_python_evaluation`, `test_collections_complex_fields_and_dates`, `test_complex_fields_filters_search_and_select` |
-| Simple and full Lucene syntax | ✓ | terms, phrases, prefixes | ✓ | `test_full_lucene_syntax`, `test_simple_syntax_operators`, `test_keyword_predicate` |
+| Simple and full Lucene syntax | ✓ | words, phrases, `+`, `-`, boosts | ✓ | `test_full_lucene_syntax`, `test_simple_syntax_operators`, `test_keyword_predicate` |
 | Sorting | ✓ | ✓ | ✓ | `test_order_by`, `test_ordered_browse_pages_match_single_window` |
 | Paging, continuation tokens, counts | ✓ | ✓ | ✓ | `test_paging_one_search_then_lookups_and_continuation`, `test_mixed_writes_change_the_count` |
 | One result per group | ✓ | ✓ | ✓ | `test_build_and_search_with_the_saved_defaults` |

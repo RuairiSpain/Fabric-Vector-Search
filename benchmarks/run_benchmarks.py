@@ -4,7 +4,7 @@
 
 Writes benchmarks/results/kernels_numpy.csv and codecs.csv and prints both tables.
 Synthetic data: clustered Gaussian blobs, unit-normalised. Always confirm on your own embeddings
-(validation notebook, part C) before choosing a codec.
+(validation notebook, part B) before choosing a codec.
 """
 import argparse
 import os

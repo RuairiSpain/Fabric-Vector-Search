@@ -38,17 +38,19 @@ the tail contains no vectors. Repeat after advancing the watermark. Integer, dec
 arrays are not part of this compatibility check.
 
 ## Reference results (synthetic, CPU, this repository's tests)
-40,000 x 64-dimension vectors from 200 topics, `nlist=256`, built-in e-means:
-* recall@10 = 0.997 at nprobe = 1, scanning about 0.5% of rows; 1.000 at nprobe = 2
-* e-means trained in about 2 s vs about 8 s for NumPy Lloyd k-means (25 iterations), with lower error
-* drift simulation: `mse_ratio` 1.00 on same-distribution data (no action), 11.6 on new topics (re-index)
+40,000 x 64-dimension vectors from 200 topics, `nlist=256`, built-in e-means with 5 passes:
+* recall@10 = 0.996 at nprobe = 1, scanning about 0.5% of rows; 1.000 at nprobe = 2
+* e-means trained 4 to 7 times faster than NumPy Lloyd k-means with 25 iterations, with lower error. Two machines:
+  2 s vs 8 s, and 0.35 s vs 2.4 s (12-core Arm laptop, December 2026)
+* drift simulation: `mse_ratio` 1.01 on same-distribution data (no action), 11.6 on new topics (re-index)
 
 These are illustrative. Real embeddings are less clustered, so expect a higher nprobe (typically
 8-32 lists at 1536 dimensions). Always validate on your own data.
 
 ## Unit tests
-`python -m unittest discover tests` covers normalisation, training, IVF recall, the policy
-decisions (drift, growth, age, cooldown, recommend mode, nprobe-first) and the KQL generation.
+`python -m pytest -q tests` runs the tests of the whole package. For the vector index they cover normalisation,
+training, IVF recall, the policy decisions (drift, growth, age, cooldown, recommend mode, nprobe-first) and the KQL
+generation. `AGENTS.md` lists the packages to install first and the other checks.
 Offline recall benchmarks split query rows from the training and indexed corpus, and use the
 remaining corpus size as the upper bound for `k`. Probe sweeps include the configured cap even
 when it is not a power of two.

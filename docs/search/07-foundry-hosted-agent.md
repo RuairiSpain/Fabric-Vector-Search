@@ -1,7 +1,8 @@
 # 7. Search from a Foundry hosted agent
 
 `fabric-search` runs inside the container of the agent. There is no search service between the agent and the
-Eventhouse. The complete example is in [samples/foundry_hosted_agent](../../samples/foundry_hosted_agent).
+Eventhouse. The complete example is in [samples/foundry_hosted_agent](../../samples/foundry_hosted_agent), and the
+[architecture diagram](../02-architecture.md#components) shows every part with the code inside the agent.
 
 ```text
 user ──sign-in──▶ your app ──app identity──▶ Foundry ──▶ agent container ──▶ Eventhouse
@@ -17,7 +18,7 @@ identity of the Foundry project. Give the agent identity its permissions:
 
 | Permission | For |
 |---|---|
-| *Viewer* on the KQL database (share the item; no workspace role) | searching |
+| *Viewer* on the KQL database (share the item, or `.add database <name> viewers`; no workspace role) | searching |
 | `full_access_ids` in `enable_row_level_security` | searching for users in agent mode when row-level security is on |
 | *Cognitive Services OpenAI User* on the Azure OpenAI resource | embedding the query, chat models |
 | Microsoft Graph `User.Read.All` and `GroupMember.Read.All` (application) | looking up groups for `user_id=`; not needed with `group_ids=` |
@@ -58,6 +59,24 @@ It must not search with its own identity instead.
 - Forwarded tokens are not refreshed. Split long work into several requests.
 - Create one `SearchClient` when the container starts and share it. It holds no state of a user.
 - Create the client with `require_user_identity=True`.
+
+## MCP from Foundry
+
+This package has no MCP server. A Foundry agent can still reach the same Eventhouse through MCP in two ways:
+
+| | [Eventhouse MCP server](https://learn.microsoft.com/en-us/fabric/real-time-intelligence/mcp-remote-eventhouse) (Microsoft, preview) | An MCP server that you write |
+|---|---|---|
+| The agent gets | tools that list tables, write KQL and run it | a search tool with one argument, the query |
+| Uses this SDK | no: the model writes its own KQL, without the ranking and the permission filter of the SDK | yes: your server calls `SearchClient` |
+| Who limits the documents | database permissions and row-level security only | the SDK, as in this guide |
+| You run | nothing | the server |
+
+Add either of them to the agent as an
+[MCP tool](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/tools/model-context-protocol).
+
+The Eventhouse MCP server runs KQL that a model wrote. Never connect it with an identity that is in `full_access_ids`,
+such as the agent identity in agent mode: row-level security lets that identity read every document. Use an identity
+with its own, smaller permissions. Neither way has been tested with this package.
 
 ## Test it before release
 

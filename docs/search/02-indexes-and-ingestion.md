@@ -139,7 +139,9 @@ this way are lost at the next build unless the source has them too.
 Without a trained index, vector queries compare every row. That is exact and is fast enough for small tables.
 Train an approximate index when queries become slow:
 
-- In a notebook with Spark, `build_index` trains one after each build (`train="auto"`).
+- In a notebook with Spark, `build_index` trains one after each build (`train="auto"`), from 50,000 documents. Below
+  that, searches stay exact: the build still succeeds, but `result.vector_index` reports `failed` with the row count and
+  Python prints a warning. Pass `train="never"` for small indexes to avoid both.
 - `indexes.get_vector_index_manager("docs").maintain()` adds new rows and retrains when the
   [thresholds](../05-reindex-policy-and-thresholds.md) say so. Schedule it when you append documents.
 
@@ -179,5 +181,7 @@ a query runs (`SearchableField(synonym_map_names=["travel"])`), so changing a ma
 
 ## Deleting
 
-`delete_index` removes the definition only. The document table, `<index>_VecIndex_v<n>`, `<index>_VecCentroids_v<n>`,
-`<index>_VecState` and `<index>_embcache` stay until you drop them in the KQL database.
+`delete_index` removes the definition only. The document table, the vector index tables `<index>_VecIndex_v<n>`,
+`<index>_VecCentroids_v<n>`, `<index>_VecState`, `<index>_VecLog` and `<index>_VecLock`, the functions
+`<index>_VecSearch`, `<index>_VecSearchRows` and `<index>_VecSearchExact`, and `<index>_embcache` stay until you drop
+them in the KQL database.

@@ -115,11 +115,10 @@ books["00_setup_and_check.ipynb"] = nb([
     md("""
 # 00 · Setup and environment check (Python notebook, no Spark)
 Run once per workspace, and after every runtime or wheel upgrade.
-1. Installs the wheels and shows which kernels run (**rust** or the NumPy fallback), the CPU features and threads.
+1. Installs the wheel.
 2. **Preflight** on the source table: readable by delta-rs, vector dimension, Change Data Feed enabled,
    deletion vectors (delta-rs reads tables with them only if your runtime's delta-rs supports it; the index
    tables are always created without them).
-3. NumPy-backed setup and preflight checks.
 """), *HEAD, SETUP,
     code("""
 import json, pandas as pd
@@ -128,8 +127,6 @@ print(json.dumps({k: v for k, v in rep.items() if k not in ("properties",)}, ind
 for w in rep.get("warnings", []):
     print("WARNING:", w)
 assert rep["ok"], "fix the source table before building"
-"""),
-    code("""
 """),
     md("""
 **Enable Change Data Feed** (recommended, needed for `CHANGE_MODE="cdf"`; run once in a Spark notebook or SQL):
@@ -238,8 +235,8 @@ books["05_validation.ipynb"] = nb([
 # 05 · Validation
 **A - algorithm checks** (synthetic, runs anywhere) - same as the Spark notebook.
 **B - live checks** against the deployed index: unit length, coverage, live recall@10 vs exact, latency, self-retrieval, policy dry run.
-**C - codec / truncation check on YOUR embeddings**: recall@10 and bytes per vector for each codec, with and without rescoring.
-Pick the smallest codec whose recall meets your target before changing `VECTOR_CODEC`.
+
+To choose a `VECTOR_CODEC` or `TRUNCATE_DIMENSION`, build with each candidate on a copy of the table and compare part B.
 """), *HEAD,
     md("## A · Algorithm checks"),
     code("""

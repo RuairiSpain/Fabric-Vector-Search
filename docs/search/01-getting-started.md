@@ -18,7 +18,8 @@ python -m pip wheel --no-deps -w dist .
 | `[crypto]` | client-side encryption |
 | `[pdf]` | text from PDF files |
 
-In Fabric, add the wheel to an **Environment** and attach it to the notebook.
+In a Fabric Spark notebook, add the wheel to an **Environment** and attach it to the notebook. A Python notebook installs
+it with `%pip install` instead.
 
 ## Try it without Fabric
 
@@ -95,6 +96,6 @@ index in one step. See [builds](02-indexes-and-ingestion.md#build).
 
 | Who | Needs |
 |---|---|
-| The app or agent that searches | *Viewer* on the KQL database (an item permission; no workspace role), *Cognitive Services OpenAI User* when the index embeds the query |
+| The app or agent that searches | *Viewer* on the KQL database (share the item, or `.add database <name> viewers`; no workspace role), *Cognitive Services OpenAI User* when the index embeds the query |
 | The job that builds | *Admin* on the KQL database (it creates and renames tables), read access to the source, *Cognitive Services OpenAI User* |
 | Users, when queries run as them | *Viewer* on the KQL database |

@@ -1,7 +1,8 @@
 # Search guides
 
 `fabric-search` runs vector, keyword and hybrid search over a Microsoft Fabric Eventhouse. The clients talk to
-the Eventhouse directly; there is no search service to deploy.
+the Eventhouse directly; there is no search service to deploy. The
+[architecture diagram](../02-architecture.md#components) shows the parts and how a Foundry agent uses them.
 
 | Guide | Contents |
 |---|---|
@@ -19,4 +20,6 @@ the Eventhouse directly; there is no search service to deploy.
 | [12. Feature matrix](12-feature-matrix.md) | every feature, where it runs, and the test that covers it |
 | [13. Migration](13-migration.md) | from `fabric-vecindex`, `fabric-vecsearch-preview` and the Azure AI Search names |
 
-The guides in [docs/](../) describe the vector index itself: architecture, thresholds, operations and cost.
+The other guides describe the vector index itself: [when to use it](../01-when-to-use.md),
+[architecture](../02-architecture.md), [thresholds](../05-reindex-policy-and-thresholds.md),
+[validation](../06-validation.md), and [operations and cost](../07-operations-security-cost.md).

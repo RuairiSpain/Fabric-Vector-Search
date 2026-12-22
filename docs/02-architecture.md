@@ -1,10 +1,83 @@
 # Architecture
 
+## Components
+
+The SDK is a library. It runs inside your agent, app or notebook and talks to the Eventhouse directly, so there is no
+search service to run. The box of the hosted agent shows the code that does it.
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 640, "subGraphTitleMargin": {"top": 4, "bottom": 22}, "nodeSpacing": 30, "rankSpacing": 40}, "themeVariables": {"lineColor": "#7a8494"}}}%%
+flowchart TB
+    user(["User"]) -->|signs in| app["<b>Your app</b><br/>checks the sign-in"]
+    app -->|"question, user id"| gateway
+
+    subgraph foundry["Microsoft Foundry project"]
+        gateway["<b>Agent endpoint</b><br/>checks that the app may name the user"]
+        gateway ---> agent
+        subgraph agent["Hosted agent: your container, signed in as the agent identity"]
+            imports["<b># 1. import the SDK</b><br/>from azure.ai.agentserver.core import get_request_context<br/>from azure.identity import DefaultAzureCredential<br/>from fabric_search.aio import KnowledgeBaseClient<br/>from fabric_search.identity import trust_kusto_hosts"]
+            client["<b># 2. create one client when the container starts</b><br/>trust_kusto_hosts(EVENTHOUSE_HOST)<br/>knowledge = KnowledgeBaseClient(<br/>&nbsp;&nbsp;&nbsp;&nbsp;f'https://{EVENTHOUSE_HOST}', 'support', DefaultAzureCredential(),<br/>&nbsp;&nbsp;&nbsp;&nbsp;database='VectorsDB', require_user_identity=True)"]
+            search["<b># 3. search for the user of each request</b><br/>result = await knowledge.retrieve(<br/>&nbsp;&nbsp;&nbsp;&nbsp;question, user_id=get_request_context().user_id)"]
+            imports --> client --> search
+        end
+        mcpagent["<b>Or: an agent<br/>with an MCP tool</b><br/>its model writes<br/>the KQL"]
+        models["<b>Model deployments</b><br/>embeddings, chat"]
+    end
+    msgraph["<b>Microsoft Graph</b><br/>groups of the user"]
+
+    subgraph fabric["Microsoft Fabric workspace"]
+        mcpserver["<b>Eventhouse MCP server</b><br/>Microsoft, preview<br/>does not use this SDK"]
+        endpoint["<b>Eventhouse query endpoint</b><br/>https://&lt;id&gt;.kusto.fabric.microsoft.com"]
+        db[("<b>KQL database</b><br/>documents<br/>e-means vector index<br/>index definitions")]
+        job["<b>Notebook or job</b><br/>SearchIndexClient.build_index()"]
+        lake[("<b>Lakehouse</b><br/>tables, files")]
+        endpoint --> db
+        endpoint ~~~ job
+        job ~~~ lake
+        job -->|"new table,<br/>then swap"| endpoint
+        lake --> job
+        mcpserver -.-> endpoint
+    end
+    search =====>|"KQL over HTTPS,<br/>Entra token"| endpoint
+    mcpagent -...->|MCP| mcpserver
+    search --> msgraph
+    search -->|embeds the question| models
+
+    classDef code fill:#f6f8fa,stroke:#6e7781,color:#1f2328,text-align:left,font-family:monospace,font-size:13px
+    classDef foundryNode fill:#eef2ff,stroke:#6366f1,color:#312e81
+    classDef fabricNode fill:#e6f6f3,stroke:#0f766e,color:#134e4a
+    classDef other fill:#fff8ec,stroke:#b45309,color:#451a03
+    class imports,client,search code
+    class gateway,models,mcpagent foundryNode
+    class mcpserver,endpoint,db,job,lake fabricNode
+    class user,app,msgraph other
+    style foundry fill:#fafbff,stroke:#6366f1,color:#312e81
+    style agent fill:#ffffff,stroke:#6366f1,color:#312e81
+    style fabric fill:#f7fcfb,stroke:#0f766e,color:#134e4a
+```
+
+| Part | What it does |
+|---|---|
+| **Your app** | Signs the user in, then calls the agent with its own identity and names the user in `x-ms-user-identity`. |
+| **Hosted agent** | Your container. It imports `fabric_search` and searches as the agent identity, or as the user with a token that the app forwards. |
+| **Microsoft Graph** | Returns the groups of the user. Not needed when the app passes `group_ids=`. |
+| **Model deployments** | Embed the question, and write the answer if you ask for one. `build_index` embeds the documents with the same model. |
+| **Eventhouse query endpoint** | The only Fabric address that a search calls. It checks the Entra token, the role on the database and row-level security. |
+| **KQL database** | Holds the documents, the vector index, saved embeddings and the index definitions (`FvsRegistry`). |
+| **Notebook or job** | Runs `build_index`: reads the source, embeds changed text, fills a new table and swaps it in. With Spark it also trains the vector index. |
+| **Eventhouse MCP server** | Microsoft's own way for an agent to query the Eventhouse. It bypasses this SDK and its permission filter: see [MCP from Foundry](search/07-foundry-hosted-agent.md#mcp-from-foundry). |
+
+An agent that needs documents instead of an answer calls `SearchClient.search(question, user_id=...)` in step 3. The
+complete agent is in [samples/foundry_hosted_agent](../samples/foundry_hosted_agent). It has been run locally with a
+simulated Eventhouse, not in Foundry.
+
+The rest of this page describes the vector index.
+
 ## Building blocks
 
 ```
               +--------------------- your existing table (unchanged) ---------------------+
-              |  id | ... | embedding                                                      |
+              |  id | ... | embedding                                                     |
               +-------------------------------+-------------------------------------------+
                                               |
          full index (01) / partial index (02) |  sample -> normalise -> e-means -> assign (Spark executors)
@@ -114,8 +187,12 @@ with its saved checkpoint and exact tail until rebuilt.
 | Backend | When it is used |
 |---|---|
 | `faiss_emeans` | FAISS >= 1.16 is installed. `NumpyEmeans` on CPU, with `spherical=True` for cosine. |
-| `builtin_emeans` | FAISS is not installed. A NumPy implementation of the same EMA update, scaling-law recipe, cosine step decay, dead-cluster revival and closing mean. |
+| `builtin_emeans` | FAISS is not installed, and for warm starts. A NumPy implementation of the same EMA update, cosine step decay, dead-cluster revival and closing mean. |
 | `faiss_kmeans`, `numpy_lloyd` | Baselines, used by validation only. |
+
+Both choose the batch size and the first step from the scaling laws that the authors fitted. The built-in version uses the
+laws that FAISS has on its main branch since 8 December 2026. FAISS 1.16.1, the newest release at that time, still has the
+earlier ones, so the two can train slightly different clusters from the same data.
 
 GPU capacity is not required. Training uses a bounded sample, and assignment is a matrix
 multiply per Spark partition.
