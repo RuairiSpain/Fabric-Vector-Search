@@ -1,0 +1,124 @@
+# CI/CD for experiments/search-preview (fabric_vecsearch.preview - Tier 1 search features + client SDK, PREVIEW).
+# Supply chain: before relying on the release jobs (contents: write, id-token: write), replace each
+# third-party "uses: owner/action@vN" with the action's full commit SHA and keep the tag as a comment
+# ("uses: owner/action@<sha> # vN"): run `python tools/pin_actions.py` where `gh` is signed in,
+# review the diff, commit. `python tools/pin_actions.py --check` lists what is still unpinned.
+# Dependabot (.github/dependabot.yml) keeps the pins current.
+name: search-preview
+
+on:
+  pull_request:
+    paths: ["experiments/search-preview/**", "src/**", ".github/workflows/search-preview.yml"]
+  push:
+    branches: [main]
+    paths: ["experiments/search-preview/**", "src/**", ".github/workflows/search-preview.yml"]
+    tags: ["search-preview-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: search-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: experiments/search-preview
+
+jobs:
+  test:
+    name: Tests (py${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - run: python -m pip install numpy pandas pytest
+      - name: Root package tests (the preview depends on it)
+        working-directory: .
+        run: python -m pytest -q tests
+      - name: Rendered KQL is up to date with src/fabric_vecindex/kql.py
+        working-directory: .
+        run: python tools/render_kql.py --check
+      - name: Preview + client SDK tests
+        run: python -m pytest -q tests
+      - name: Tier 2-4 SDK tests (with the optional crypto extra)
+        run: |
+          python -m pip install "cryptography>=42"
+          python tests/test_sdk_tiers.py
+          python tests/test_rerank.py
+          python tests/test_simple.py
+          python tests/test_review_fixes.py
+      - name: Samples run end to end (local engine)
+        run: |
+          python samples/sdk_tier2_relevance.py
+          python samples/sdk_fast_rerank.py
+          python samples/simple_search_table.py
+          python samples/sdk_agentic_retrieval_mcp.py
+          python samples/sdk_permission_trimming.py
+      - name: Client SDK imports with the standard library only
+        run: python -c "import sys, warnings; warnings.simplefilter('ignore'); sys.path[:0]=['python']; import fabric_vecsearch.preview.documents; assert 'pandas' not in sys.modules and 'numpy' not in sys.modules"
+      - name: Latency model runs
+        run: python tools/latency_model.py --nodes 8
+      - name: Notebooks are up to date with tools/build_notebooks.py
+        run: |
+          python tools/build_notebooks.py
+          git diff --exit-code -- notebooks || (echo "::error::run tools/build_notebooks.py and commit" && exit 1)
+
+  wheel:
+    name: Build and smoke-test wheels
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install build pytest
+      - name: Build root + preview wheels
+        run: |
+          python -m build --wheel --outdir dist .
+          python -m build --wheel --outdir dist ../..
+      - name: Test against the installed wheels (not the source tree)
+        run: |
+          python -m pip install dist/*.whl
+          FVS_TEST_INSTALLED=1 python -m pytest -q tests
+      - uses: actions/upload-artifact@v4
+        with:
+          name: search-preview-wheels
+          path: experiments/search-preview/dist/*.whl
+
+  release:
+    name: GitHub prerelease (tags search-preview-v*)
+    if: startsWith(github.ref, 'refs/tags/search-preview-v')
+    needs: wheel
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: search-preview-wheels
+          path: dist
+      - run: cd dist && sha256sum *.whl > SHA256SUMS
+      - uses: actions/attest-build-provenance@v1
+        with:
+          subject-path: dist/*.whl
+      - uses: softprops/action-gh-release@v2
+        with:
+          prerelease: true
+          files: |
+            dist/*.whl
+            dist/SHA256SUMS

@@ -1,0 +1,229 @@
+// =====================================================================================================
+// fvs_aliases.template.full.jsonc: EVERY setting an alias can have, with its possible values.
+//
+// Each value shown is the DEFAULT (or a placeholder in <...>). Keep only the lines you change; anything
+// you delete falls back to the default. Comment format:   purpose. Values / range. (Default)
+//
+// Precedence, lowest to highest: built-in defaults < deployment variables FVS_* < "_defaults" < the alias
+// < per-alias variables FVS_<ALIAS>_* < arguments in code. Every deployment variable is listed in
+// fvs.env.sample next to this file.
+//
+// File rules: JSON with // and /* */ comments and trailing commas. ${VAR} = environment variable,
+// ${VAR:-text} = environment variable or "text". Unknown settings are rejected with "did you mean".
+// "Locked" options shape the stored index: changing them later needs st.build(rebuild=True).
+// =====================================================================================================
+{
+  // _defaults: optional. Any alias setting below can go here and is shared by every alias.
+  // "options" are deep-merged with each alias's options (the alias wins).
+  "_defaults": {
+    "eventhouse": "${FVS_EVENTHOUSE:-https://<eventhouse-id>.<region>.kusto.fabric.microsoft.com}",
+    "database": "${FVS_DATABASE:-VectorsDB}"
+  },
+
+  // The alias name: any text not starting with "_". Lookup is case-insensitive.
+  "MyTable": {
+
+    // ===================================== alias settings ============================================
+    // Free-text note for people; shown by SearchTable.aliases(). Any string. (none)
+    "description": "<what this search table is for>",
+
+    // Prefix of this alias's own environment variables. Any FVS_... prefix ending in "_", or null to
+    // derive it from the alias name: MyTable -> FVS_MY_TABLE_ (FVS_MY_TABLE_TEXT, ..._INDEX_SUFFIX ...).
+    // Per-alias variables override this file; see fvs.env.sample. (null)
+    "env_prefix": null,
+
+    // Source table. Lakehouse: Delta table name. Eventhouse: KQL table name. Required.
+    "table": "<source_table>",
+
+    // Unique row id column. Any column with unique values. Required for build(); optional for a
+    // search-only alias (then read from the saved definition).
+    "key": "<id_column>",
+
+    // Text column to embed and search. Any string column. Required for build().
+    "text": "<text_column>",
+
+    // Title column: searched, returned, and read first by the reranker. A string column or null. (null)
+    "title": null,
+
+    // Columns to filter, facet and sort on. List of column names; 0..~50. Types are read from the
+    // table (string, int, long, double, bool, datetime, array<string>). ([])
+    "filters": [],
+
+    // Columns returned with each hit but not searched. List of column names. ([])
+    "columns": [],
+
+    // Extra text columns for keyword search (not embedded). List of string columns. ([])
+    "searchable": [],
+
+    // Where the index lives: Eventhouse query URI. https://<id>.<region>.kusto.fabric.microsoft.com.
+    // Locked. (env FVS_EVENTHOUSE)
+    "eventhouse": "${FVS_EVENTHOUSE:-https://<eventhouse-id>.<region>.kusto.fabric.microsoft.com}",
+
+    // KQL database in that Eventhouse. Any existing database name. Locked. (env FVS_DATABASE)
+    "database": "${FVS_DATABASE:-VectorsDB}",
+
+    // ===================================== options ===================================================
+    "options": {
+
+      "source": {
+        // Kind of source table. "lakehouse" | "eventhouse". Locked. ("lakehouse")
+        "type": "lakehouse",
+        // Lakehouse workspace. Workspace id (GUID) or name; null = the notebook's workspace. Locked. (null)
+        "workspace": null,
+        // Lakehouse. Lakehouse id (GUID) or name; null = the notebook's default lakehouse. Locked. (null)
+        "lakehouse": null,
+        // Column that increases whenever a row changes (modified time, version, ingestion time).
+        // With it, refresh() reads only newer rows; without it, every refresh() reads the whole table.
+        // A datetime or number column, or null. (null)
+        "change_column": null,
+        // Soft-delete flag column: rows whose value equals delete_marker are removed from the index.
+        // A column name or null. (null)
+        "delete_column": null,
+        // The value of delete_column that means "deleted". Any string, compared as text. ("true")
+        "delete_marker": "true",
+        // Eventhouse sources only: KQL predicate selecting the rows to index, e.g. "CreatedAt > ago(365d)".
+        // A KQL boolean expression or null (all rows). (null)
+        "where": null
+      },
+
+      "target": {
+        // Same as "eventhouse" above (either place works). Locked. (null)
+        "eventhouse": null,
+        // Same as "database" above. Locked. (null)
+        "database": null,
+        // Custom index name. Lowercase letters, digits and _, 2-127 characters, starting with a letter or
+        // digit; null = "<table>_search". Locked. (null)
+        "index_name": null,
+        // Second (third ...) index on the SAME source table, e.g. on another text column. Letters,
+        // digits and _; "summary" -> "<table>_summary_search". null = the table's primary index. A
+        // build() that would reuse another index's name is refused with this hint. Locked.
+        // (null; env FVS_INDEX_SUFFIX or FVS_<ALIAS>_INDEX_SUFFIX)
+        "index_suffix": null
+      },
+
+      "embedding": {
+        // Azure OpenAI or Foundry endpoint, https://<resource>.openai.azure.com. Entra ID sign-in, no keys.
+        // Locked. (env FVS_AOAI_ENDPOINT)
+        "endpoint": "${FVS_AOAI_ENDPOINT:-https://<resource>.openai.azure.com}",
+        // Embedding deployment name, e.g. "text-embedding-3-small", "text-embedding-3-large",
+        // "text-embedding-ada-002". Locked. ("text-embedding-3-small")
+        "deployment": "text-embedding-3-small",
+        // Model name, when it differs from the deployment name. Queries must use the same model. Locked.
+        // (null = same as deployment)
+        "model": null,
+        // Vector size. Integer > 0. Model maximum: 3-small 1536, 3-large 3072, ada-002 1536 (fixed).
+        // text-embedding-3 can be shortened (e.g. 256, 512, 1024) for less storage and faster search at
+        // some loss of accuracy. Locked. (1536)
+        "dimensions": 1536,
+        // Reuse stored vectors for chunks whose text and model settings are unchanged, so rebuilds only
+        // embed what changed. true | false. (true)
+        "reuse_unchanged": true
+      },
+
+      "chunking": {
+        // Split long text into chunks, one vector each; hits carry the parent key. true | false.
+        // Use false only when every row is short (under ~2,000 characters). Locked. (true)
+        "enabled": true,
+        // Chunk size in characters. Integer > overlap; typical 500-8000 (~125-2000 tokens). Smaller =
+        // more precise hits, more vectors. Locked. (2000)
+        "max_chars": 2000,
+        // Characters shared by neighbouring chunks so sentences are not cut off. Integer >= 0 and
+        // < max_chars; typical 5-20% of max_chars. Locked. (200)
+        "overlap": 200
+      },
+
+      "vector": {
+        // Similarity function. "cosine" (vectors L2-normalised: use for semantic similarity) |
+        // "euclidean" | "dotProduct". Locked. ("cosine")
+        "metric": "cosine",
+        // e-means training effort (like HNSW efConstruction). "fast" | "balanced" | "accurate":
+        // more effort = better clusters, longer training. ("balanced")
+        "build_effort": "balanced",
+        // Clusters probed per query (like efSearch). "fast" | "balanced" | "accurate":
+        // more effort = higher recall, slower queries. ("balanced")
+        "search_effort": "balanced",
+        // Nearest neighbours fetched before fusion and reranking. Integer > 0; typical 10-1000. Raised
+        // automatically to cover top + skip. (50)
+        "k": 50
+      },
+
+      "search": {
+        // "hybrid" (keyword + vector, merged with RRF) | "vector" | "keyword". ("hybrid")
+        "mode": "hybrid",
+        // Hits returned by search(). Integer > 0; typical 1-100, keep top + skip <= 1000. (10)
+        "top": 10,
+        // Rerank the top results (adds reranker_score, 0-4). true | false. (true)
+        "semantic": true,
+        // Columns returned. List of column names, or null = every column except vectors. (null)
+        "select": null,
+        // Chunked tables: one hit per source row (its best chunk). false = every matching chunk.
+        // true | false. (true)
+        "collapse": true
+      },
+
+      "reranker": {
+        // "feature" (in-process, ~5 ms) | "onnxCrossEncoder" (int8 model on CPU, estimated 20-60 ms) |
+        // "azureOpenAIChat" (LLM judge, slowest) | "webApi" (your own scoring service). ("feature")
+        "kind": "feature",
+        // Results reranked. Integer > 0; typical 20-100. Larger = better ordering, more time. (50)
+        "window": 50,
+        // Cached reranker scores (query + passage). Integer >= 0; 0 turns the cache off. (50000)
+        "cache_size": 50000,
+        // onnxCrossEncoder: path to the .onnx model, e.g. "/lakehouse/default/Files/models/ce.onnx". (null)
+        "model_path": null,
+        // onnxCrossEncoder: path to tokenizer.json. (null)
+        "tokenizer_path": null,
+        // azureOpenAIChat: chat deployment name, e.g. "gpt-4o-mini". (null)
+        "deployment": null,
+        // azureOpenAIChat: a different resource. https URL or null (= embedding.endpoint). (null)
+        "endpoint": null,
+        // webApi: https URL of your scoring endpoint. (null)
+        "url": null
+      },
+
+      "index": {
+        // Train the e-means vector index. "auto" (when Spark is available) | "always" (error without
+        // Spark) | "never" (exact scan only). ("auto")
+        "train": "auto",
+        // Automatic re-index. "auto" (retrains) | "recommend" (reports only, an admin decides) |
+        // "off". ("auto")
+        "policy": "auto",
+        // Retrain when cluster fit (mean squared distance) has worsened by this ratio since training.
+        // Number > 1.0; typical 1.05-2.0, lower = retrain sooner. (1.20)
+        "mse_ratio_max": 1.20,
+        // Retrain when this fraction of vectors arrived after the last training. 0.0-1.0; typical
+        // 0.2-0.7. (0.50)
+        "new_rows_fraction_max": 0.50,
+        // Retrain when sampled recall@10 falls below this. 0.0-1.0; typical 0.85-0.98. (0.90)
+        "recall_min": 0.90,
+        // Retrain when the largest cluster is this many times the mean size. Number > 1.0; typical
+        // 2-5. (3.0)
+        "imbalance_max": 3.0,
+        // Retrain at least this often, in days. Integer >= 1. (30)
+        "max_index_age_days": 30,
+        // Cool-down between automatic retrains, in hours. Number >= 0. (12)
+        "min_hours_between_reindex": 12
+      },
+
+      "auth": {
+        // How to sign in. "auto" (notebook identity in Fabric, else DefaultAzureCredential) | "notebook" |
+        // "managed_identity" | "service_principal" | "default". Never saved with the index. ("auto")
+        "mode": "auto",
+        // Client id of a user-assigned managed identity or service principal (GUID), or null. (null)
+        "client_id": null,
+        // Tenant id (GUID) for service_principal, or null. (null)
+        "tenant_id": null,
+        // NAME of the environment variable holding the service principal secret, e.g. "FVS_SP_SECRET".
+        // Never the secret itself. (null)
+        "client_secret_env": null,
+        // Path to a service principal certificate (.pem); preferred over a secret. (null)
+        "certificate_path": null
+      },
+
+      // Per-column type overrides when the type read from the table is not what you want. Locked.
+      // Column name -> "Edm.String" | "Edm.Int32" | "Edm.Int64" | "Edm.Double" | "Edm.Boolean" |
+      // "Edm.DateTimeOffset" | "Collection(Edm.String)". ({})
+      "types": {}
+    }
+  }
+}

@@ -1,0 +1,24 @@
+// Search examples (source table Docs). q must come from the SAME embedding model as the stored vectors.
+// With metric = cosine there is no need to normalise q yourself: series_cosine_similarity is scale-invariant.
+
+let q = dynamic([0.012, -0.034, 0.051 /* ... full embedding ... */]);
+Docs_VecSearch(q, 10);                       // approximate: id, score (cosine), source = index | unindexed
+
+let q = dynamic([ /* ... */ ]);
+Docs_VecSearchRows(q, 10);                   // approximate, joined back to the Docs rows
+
+let q = dynamic([ /* ... */ ]);
+Docs_VecSearch(q, 10, 32);                   // raise nprobe for more recall (more work per query)
+
+let q = dynamic([ /* ... */ ]);
+Docs_VecSearchExact(q, 10);                  // brute force ground truth
+
+// Embed the query inside KQL with the ai_embeddings plugin, then search:
+let model_endpoint = 'https://<resource>.openai.azure.com/openai/deployments/<embedding-deployment>/embeddings?api-version=2024-10-21;impersonate';
+let q = toscalar(evaluate ai_embeddings("famous female scientists of the 19th century", model_endpoint));
+Docs_VecSearchRows(q, 10);
+
+// Operations
+Docs_VecState | top 5 by updated_at desc;    // active version, nprobe, watermark, baseline metrics
+Docs_VecLog | top 50 by ts desc;             // builds, partial indexes, health checks, decisions
+Docs_VecIndex_v1 | summarize rows = count() by cluster_id | summarize lists = count(), min(rows), max(rows), avg(rows);

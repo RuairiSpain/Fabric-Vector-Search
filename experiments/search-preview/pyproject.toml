@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fabric-vecsearch-preview"
+version = "0.9.0a1"
+description = "PREVIEW: Azure AI Search-compatible client SDK for the Fabric e-means vector index: hybrid search, facets, Lucene syntax, analyzers, synonyms, compression, indexers and skillsets, agentic retrieval, MCP, permission trimming and customer-managed keys"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+classifiers = ["Development Status :: 3 - Alpha", "Programming Language :: Python :: 3"]
+# pyspark and azure-kusto-data come with Fabric notebooks / the root package's extras: not hard dependencies
+dependencies = ["numpy>=1.24", "pandas>=1.5", "fabric_vecindex>=0.1.0"]
+
+[project.optional-dependencies]
+# the client SDK (fabric_vecsearch.preview.documents) needs only the standard library at runtime;
+# azure-identity supplies managed identity / service principal / OBO credentials
+identity = ["azure-identity>=1.17"]
+# tier 4 customer-managed keys (client-side AES-GCM)
+crypto = ["cryptography>=42"]
+# indexer extras: PDF text extraction, Lakehouse Delta tables read directly from OneLake
+pdf = ["pypdf>=4"]
+delta = ["deltalake>=0.18"]
+# dedicated in-process rerankers: ONNX cross-encoder on CPU (FeatureReranker needs nothing)
+rerank = ["onnxruntime>=1.17", "tokenizers>=0.15", "numpy>=1.24"]
+all = ["azure-identity>=1.17", "cryptography>=42", "pypdf>=4", "deltalake>=0.18", "onnxruntime>=1.17", "tokenizers>=0.15"]
+rerank-local = ["sentence-transformers>=3.0"]
+dev = ["pytest>=8", "nbformat>=5"]
+
+[tool.setuptools.packages.find]
+where = ["python"]
+include = ["fabric_vecsearch*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = ["ignore::UserWarning:fabric_vecsearch"]

@@ -1,0 +1,59 @@
+// =====================================================================================================
+// fvs_aliases.template.minimal.jsonc: the smallest useful alias file.
+//
+// Copy it to fvs_aliases.jsonc (Lakehouse Files/ or next to your notebooks), replace the <...> values
+// and run:
+//       st = SearchTable(alias="MyTable"); st.build()          # first time
+//       st.search("your question")                              # any time
+//       st.refresh()                                            # scheduled: new / changed rows
+//
+// Values that differ per environment can come from variables instead (see fvs.env.sample), e.g.
+// FVS_EVENTHOUSE, FVS_DATABASE and FVS_AOAI_ENDPOINT, or FVS_MY_TABLE_TABLE to point this alias at
+// another table without editing the file.
+//
+// Everything not written here uses a default. The comments below list the defaults you get, so you can
+// see what happens without opening the full template (fvs_aliases.template.full.jsonc).
+// =====================================================================================================
+{
+  "MyTable": {
+    // REQUIRED: the existing source table. Default source type: a Delta table in the notebook's default
+    // Lakehouse (options.source.type = "lakehouse"). The table is read, never changed.
+    "table": "<source_table>",
+
+    // REQUIRED: the unique row id column.
+    "key": "<id_column>",
+
+    // REQUIRED: the text column to embed and search.
+    "text": "<text_column>",
+
+    // REQUIRED unless env FVS_EVENTHOUSE / FVS_DATABASE are set: where the search index is stored.
+    "eventhouse": "https://<eventhouse-id>.<region>.kusto.fabric.microsoft.com",
+    "database": "<kql_database>",
+
+    "options": {
+      // REQUIRED unless env FVS_AOAI_ENDPOINT is set: the embedding resource (Entra ID, no keys).
+      "embedding": { "endpoint": "https://<resource>.openai.azure.com" }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Defaults you get by leaving everything else out
+    // ---------------------------------------------------------------------------------------------
+    // Names      index "<table>_search"; data source, skillset and indexer "<table>_search_source",
+    //            "_skills", "_indexer"; vector field "<text>_vector". st.describe() shows them all.
+    // title / filters / columns / searchable
+    //            none: hits return the key and text; no filtering until you add "filters".
+    // embedding  deployment "text-embedding-3-small", 1536 dimensions, reuse_unchanged = true
+    //            (rebuilds only embed text that changed).
+    // chunking   on: 2,000-character chunks with 200 characters of overlap; one hit per row.
+    // vector     cosine similarity on L2-normalised vectors (semantic similarity), "balanced" build
+    //            and search effort, 50 nearest neighbours fetched before ranking.
+    // search     hybrid (keyword + vector, RRF), top 10 hits, semantic reranking on.
+    // reranker   "feature": in-process, about 5 ms, reranks the top 50, 50,000-entry score cache.
+    // index      e-means vector index trained when Spark is available; automatic re-index when
+    //            cluster fit worsens 20%, half the rows are new, recall@10 < 0.90, the largest cluster
+    //            is 3x the mean, or the index is 30 days old; at most once every 12 hours.
+    // source     no change column: every refresh() re-reads the table (unchanged text is still not
+    //            re-embedded). Add options.source.change_column to read only changed rows.
+    // auth       "auto": the notebook identity in Fabric, otherwise DefaultAzureCredential.
+  }
+}

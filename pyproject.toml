@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fabric_vecindex"
+version = "0.2.1"
+description = "Drop-in e-means IVF vector index for Microsoft Fabric Eventhouse and Lakehouse (cosine semantic search)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+dependencies = ["numpy>=1.24", "pandas>=1.5"]
+
+[project.optional-dependencies]
+faiss = ["faiss-cpu>=1.16"]
+eventhouse = ["azure-kusto-data>=4.0"]
+all = ["faiss-cpu>=1.16", "azure-kusto-data>=4.0"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
