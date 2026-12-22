@@ -96,20 +96,22 @@ use, load the index in memory (`load_in_memory()`) or use the Spark-free store i
   earliest live claim wins). If another job holds
   it, the call raises `IndexBusyError` without proceeding; notebook 02 prints "skipped" and the
   next scheduled run picks up the rows.
-* The lease expires after `VectorIndexManager(lock_ttl_minutes=240)`, so a job that crashed
-  without releasing it blocks others for at most that long. Set the TTL above your longest build.
+* The lease expires `VectorIndexManager(lock_ttl_minutes=240)` after its last renewal. A running job
+  renews it in the background every quarter of that time, so builds may run longer than the TTL. A
+  job that crashed blocks others for at most the TTL; a job that hangs without exiting keeps the
+  lease until its process ends.
 * Lakehouse publishes the active pointer conditionally in the same Delta transaction as its lease
   check. Writes to separate sidecar tables are not covered by that transaction. Do not resume a
   job after it expires, or mix new and older maintenance clients.
 * The Eventhouse lease and per-step state checks are advisory, not compare-and-swap. An expired
   owner can race a successor between its last check and a management command. Keep one external
-  scheduler per source, prevent overlapping writers and manual DDL, and set the lease TTL above
-  the longest job. Do not allow a timed-out job to continue while starting a successor.
+  scheduler per source and prevent overlapping writers and manual DDL. Do not allow a timed-out job to continue while starting a successor.
 
 ## Deletes and retention
 * Lakehouse CDF tail search suppresses deletes and non-scoreable revisions before ranking, and
-  the next partial index removes their sidecar rows. This is not a guarantee for Lakehouse column
-  mode, antijoin mode, or sidecar-only (`include_tail=False`) search: in those cases reconcile
+  the next partial index removes their sidecar rows. In column and antijoin mode, search checks
+  that each hit still exists in the source (one extra Spark job per search) and refills the top k.
+  In-memory indexes and sidecar tables you read yourself still hold deleted rows until you reconcile
   missing IDs explicitly or rebuild. Maintain a non-null, monotonically advancing change column
   for every edit in column mode. Antijoin cannot see changes to existing IDs.
 * `maintain()` removes index rows whose id is gone from the source (`.delete` in the Eventhouse,
@@ -130,6 +132,10 @@ use, load the index in memory (`load_in_memory()`) or use the Spark-free store i
   journal, function definitions, version tables and active state before resuming. A failed
   cleanup of the old policy may incur extra ingestion work until the old table is dropped.
 * Assignment failures leave the watermark unchanged, so the next run retries the same range.
+  Eventhouse sets invalid vectors (wrong length, not finite, zero for cosine) aside: it removes the
+  ID's older index rows, warns, and logs `invalid_vectors_skipped`. Ingest a corrected row to index
+  it. More than 100 rows and 10% of a batch still stops the job, since that usually means that the
+  embedding dimension changed.
   Eventhouse checks the number of visible rows marked by the replay batch; this does not
   validate vector content or repair gaps before an existing watermark. Rebuild an index if it
   previously advanced through a missed update-policy batch.
@@ -137,9 +143,8 @@ use, load the index in memory (`load_in_memory()`) or use the Spark-free store i
   rebuilds the index instead of failing on every run.
 * Eventhouse writes go in batches of `EventhouseStore(write_batch_rows=5_000_000)` rows, each with
   a fresh token, so long builds do not fail on token expiry.
-* Eventhouse historical rollback and version pruning fail closed. A checkpoint, row count, or
-  surviving row does not prove retained ID/revision coverage. Use a fresh `full_index` build
-  from a reconciled source. Preserve `<src>_VecState` and retained/failed tables until a separate
-  maintenance procedure has established coverage and deletion safety. An interrupted historical
+* Eventhouse historical rollback fails closed. A checkpoint, row count, or surviving row does not
+  prove retained ID/revision coverage. Use a fresh `full_index` build from a reconciled source.
+  Preserve `<src>_VecState`: it records which versions were published. An interrupted historical
   cutover requires operator reconciliation of the journal, functions and pointer. Do not vacuum
   or purge to clear a journal.

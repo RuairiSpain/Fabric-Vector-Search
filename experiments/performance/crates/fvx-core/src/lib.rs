@@ -34,7 +34,9 @@ impl Metric {
         match s.to_ascii_lowercase().as_str() {
             "cosine" | "ip" | "inner_product" => Ok(Metric::Cosine),
             "euclidean" | "l2" => Ok(Metric::Euclidean),
-            other => Err(FvxError::Value(format!("unknown metric '{other}' (use cosine or euclidean)"))),
+            other => Err(FvxError::Value(format!(
+                "unknown metric '{other}' (use cosine or euclidean)"
+            ))),
         }
     }
 }
@@ -77,7 +79,9 @@ pub(crate) fn check_ranges(ranges: &[(usize, usize)], n: usize) -> Result<usize>
     let mut total = 0usize;
     for &(s, e) in ranges {
         if s > e || e > n {
-            return Err(FvxError::Value(format!("range ({s}, {e}) is outside 0..{n}")));
+            return Err(FvxError::Value(format!(
+                "range ({s}, {e}) is outside 0..{n}"
+            )));
         }
         total += e - s;
     }
@@ -141,7 +145,11 @@ mod tests {
         for len in [1usize, 7, 8, 9, 31, 384, 1536] {
             let a = r.matrix(1, len);
             let b = r.matrix(1, len);
-            let naive: f64 = a.iter().zip(&b).map(|(x, y)| (*x as f64) * (*y as f64)).sum();
+            let naive: f64 = a
+                .iter()
+                .zip(&b)
+                .map(|(x, y)| (*x as f64) * (*y as f64))
+                .sum();
             assert!((dot(&a, &b) as f64 - naive).abs() < 1e-3, "len {len}");
         }
     }

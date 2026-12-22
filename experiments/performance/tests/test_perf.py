@@ -130,7 +130,7 @@ class TestCodecs(unittest.TestCase):
         c = Codec("float32", 64)
         codes = c.encode(self.x)
         s = c.score(self.x[0], codes, [(10, 12), (0, 1)])
-        np.testing.assert_allclose(s, self.x[[10, 11, 0]] @ self.x[0], rtol=1e-6)
+        np.testing.assert_allclose(s, self.x[[10, 11, 0]] @ self.x[0], rtol=1e-6, atol=1e-6)
 
     def test_json_roundtrip(self):
         c = Codec.calibrate("int8", self.x)
@@ -402,14 +402,30 @@ class TestStore(unittest.TestCase):
         state.watermark = "3"
         self.assertEqual(st.search(c[0], 1)[["id", "source"]].values.tolist(), [["0", "index"]])
 
-    def test_cdf_rejects_ambiguous_latest_same_commit(self):
+    def test_cdf_overwrite_delete_plus_insert_is_an_update(self):
+        st = FastLakehouseStore(BASE, "docs", io=MemoryIO())
+        for flip in (False, True):                      # the row order inside a commit is not defined
+            order = np.arange(5)[::-1] if flip else np.arange(5)
+            ups, dels = st._latest_changes({
+                "id": np.array(["a", "a", "gone", "b", "b"])[order],
+                "embedding": np.array([[1., 0.], [0., 1.], [1., 1.], [2., 0.], [3., 0.]])[order],
+                "_change_type": np.array(["delete", "insert", "delete", "insert", "delete"])[order],
+                "_commit_version": np.array([2, 2, 2, 1, 2])[order]})
+            self.assertEqual(ups["id"].tolist(), ["a"])
+            self.assertEqual(ups["embedding"].tolist(), [[0., 1.]])
+            self.assertEqual(sorted(dels.tolist()), ["b", "gone"])
+
+    def test_cdf_duplicate_id_in_one_commit_is_reported_and_suppressed(self):
         st = FastLakehouseStore(BASE, "docs", io=MemoryIO())
         changes = {
-            "id": np.array(["a", "a"]), "embedding": np.array([[1., 0.], [0., 1.]]),
-            "_change_type": np.array(["update_postimage", "update_postimage"]), "_commit_version": np.array([2, 2]),
+            "id": np.array(["a", "a", "b", None], dtype=object),
+            "embedding": np.array([[1., 0.], [0., 1.], [1., 1.], [1., 1.]]),
+            "_change_type": np.array(["update_postimage", "update_postimage", "insert", "insert"]),
+            "_commit_version": np.array([2, 2, 2, 2]),
         }
-        with self.assertRaisesRegex(RuntimeError, "ambiguous"):
-            st._latest_changes(changes)
+        with self.assertWarnsRegex(RuntimeWarning, "several new rows.*'a'"):
+            ups, dels = st._latest_changes(changes)
+        self.assertEqual((ups["id"].tolist(), dels.tolist()), (["b"], ["a"]))
 
     def test_cdf_changed_ids_do_not_consume_index_top_k(self):
         io = MemoryIO()

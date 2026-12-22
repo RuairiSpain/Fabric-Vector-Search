@@ -8,7 +8,9 @@
 
 use fvx_core::{assign, codec, normalize, score, sums, FvxError, Metric};
 use numpy::ndarray::{Array1, Array2, Dimension};
-use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
+use numpy::{
+    IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods,
+};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
@@ -16,18 +18,28 @@ fn err(e: FvxError) -> PyErr {
     PyValueError::new_err(e.to_string())
 }
 
-fn contiguous<'a, T: numpy::Element, D: Dimension>(a: &'a numpy::PyReadonlyArray<'_, T, D>, name: &str) -> PyResult<&'a [T]> {
-    a.as_slice().map_err(|_| PyValueError::new_err(format!("{name} must be a C-contiguous array")))
+fn contiguous<'a, T: numpy::Element, D: Dimension>(
+    a: &'a numpy::PyReadonlyArray<'_, T, D>,
+    name: &str,
+) -> PyResult<&'a [T]> {
+    a.as_slice()
+        .map_err(|_| PyValueError::new_err(format!("{name} must be a C-contiguous array")))
 }
 
-fn ranges_of(starts: Option<PyReadonlyArray1<'_, i64>>, ends: Option<PyReadonlyArray1<'_, i64>>, n: usize) -> PyResult<Vec<(usize, usize)>> {
+fn ranges_of(
+    starts: Option<PyReadonlyArray1<'_, i64>>,
+    ends: Option<PyReadonlyArray1<'_, i64>>,
+    n: usize,
+) -> PyResult<Vec<(usize, usize)>> {
     match (starts, ends) {
         (None, None) => Ok(vec![(0, n)]),
         (Some(s), Some(e)) => {
             let s = contiguous(&s, "starts")?;
             let e = contiguous(&e, "ends")?;
             if s.len() != e.len() {
-                return Err(PyValueError::new_err("starts and ends must have the same length"));
+                return Err(PyValueError::new_err(
+                    "starts and ends must have the same length",
+                ));
             }
             s.iter()
                 .zip(e)
@@ -40,27 +52,39 @@ fn ranges_of(starts: Option<PyReadonlyArray1<'_, i64>>, ends: Option<PyReadonlyA
                 })
                 .collect()
         }
-        _ => Err(PyValueError::new_err("pass both starts and ends, or neither")),
+        _ => Err(PyValueError::new_err(
+            "pass both starts and ends, or neither",
+        )),
     }
 }
 
-fn to_2d<T: numpy::Element>(py: Python<'_>, v: Vec<T>, n: usize, d: usize) -> PyResult<Bound<'_, PyArray2<T>>> {
+fn to_2d<T: numpy::Element>(
+    py: Python<'_>,
+    v: Vec<T>,
+    n: usize,
+    d: usize,
+) -> PyResult<Bound<'_, PyArray2<T>>> {
     let a = Array2::from_shape_vec((n, d), v).map_err(|e| PyValueError::new_err(e.to_string()))?;
-    Ok(a.into_pyarray_bound(py))
+    Ok(a.into_pyarray(py))
 }
 
 fn to_1d<T: numpy::Element>(py: Python<'_>, v: Vec<T>) -> Bound<'_, PyArray1<T>> {
-    Array1::from_vec(v).into_pyarray_bound(py)
+    Array1::from_vec(v).into_pyarray(py)
 }
 
 /// Unit-normalise each row (returns a new array).
 #[pyfunction]
 #[pyo3(signature = (x, eps = 1e-12))]
-fn l2_normalize<'py>(py: Python<'py>, x: PyReadonlyArray2<'py, f32>, eps: f32) -> PyResult<Bound<'py, PyArray2<f32>>> {
+fn l2_normalize<'py>(
+    py: Python<'py>,
+    x: PyReadonlyArray2<'py, f32>,
+    eps: f32,
+) -> PyResult<Bound<'py, PyArray2<f32>>> {
     let (n, d) = (x.shape()[0], x.shape()[1]);
     let mut v = contiguous(&x, "x")?.to_vec();
     if n > 0 {
-        py.allow_threads(|| normalize::l2_normalize_inplace(&mut v, d, eps)).map_err(err)?;
+        py.detach(|| normalize::l2_normalize_inplace(&mut v, d, eps))
+            .map_err(err)?;
     }
     to_2d(py, v, n, d)
 }
@@ -68,10 +92,18 @@ fn l2_normalize<'py>(py: Python<'py>, x: PyReadonlyArray2<'py, f32>, eps: f32) -
 /// Keep the first `dim` columns, optionally re-normalise (Matryoshka truncation).
 #[pyfunction]
 #[pyo3(signature = (x, dim, renormalize = true, eps = 1e-12))]
-fn truncate<'py>(py: Python<'py>, x: PyReadonlyArray2<'py, f32>, dim: usize, renormalize: bool, eps: f32) -> PyResult<Bound<'py, PyArray2<f32>>> {
+fn truncate<'py>(
+    py: Python<'py>,
+    x: PyReadonlyArray2<'py, f32>,
+    dim: usize,
+    renormalize: bool,
+    eps: f32,
+) -> PyResult<Bound<'py, PyArray2<f32>>> {
     let (n, d) = (x.shape()[0], x.shape()[1]);
     let s = contiguous(&x, "x")?;
-    let v = py.allow_threads(|| normalize::truncate(s, d, dim, renormalize, eps)).map_err(err)?;
+    let v = py
+        .detach(|| normalize::truncate(s, d, dim, renormalize, eps))
+        .map_err(err)?;
     to_2d(py, v, n, dim)
 }
 
@@ -89,12 +121,16 @@ fn assign_lists<'py>(
     let n = x.shape()[0];
     let d = x.shape()[1];
     if centroids.shape()[1] != d {
-        return Err(PyValueError::new_err("x and centroids have different dimensions"));
+        return Err(PyValueError::new_err(
+            "x and centroids have different dimensions",
+        ));
     }
     let m = Metric::parse(metric).map_err(err)?;
     let xs = contiguous(&x, "x")?;
     let cs = contiguous(&centroids, "centroids")?;
-    let a = py.allow_threads(|| assign::assign(xs, cs, d, m, topn)).map_err(err)?;
+    let a = py
+        .detach(|| assign::assign(xs, cs, d, m, topn))
+        .map_err(err)?;
     Ok((to_2d(py, a.scores, n, topn)?, to_2d(py, a.labels, n, topn)?))
 }
 
@@ -110,39 +146,51 @@ fn cluster_sums<'py>(
     let d = x.shape()[1];
     let l = contiguous(&labels, "labels")?;
     let xs = contiguous(&x, "x")?;
-    let (s, c) = py.allow_threads(|| sums::cluster_sums(l, xs, d, k)).map_err(err)?;
+    let (s, c) = py.detach(|| sums::cluster_sums(l, xs, d, k)).map_err(err)?;
     Ok((to_2d(py, s, k, d)?, to_1d(py, c)))
 }
 
 #[pyfunction]
-fn encode_bf16<'py>(py: Python<'py>, x: PyReadonlyArray2<'py, f32>) -> PyResult<Bound<'py, PyArray2<u16>>> {
+fn encode_bf16<'py>(
+    py: Python<'py>,
+    x: PyReadonlyArray2<'py, f32>,
+) -> PyResult<Bound<'py, PyArray2<u16>>> {
     let (n, d) = (x.shape()[0], x.shape()[1]);
     let s = contiguous(&x, "x")?;
-    let v = py.allow_threads(|| codec::encode_bf16(s));
+    let v = py.detach(|| codec::encode_bf16(s));
     to_2d(py, v, n, d)
 }
 
 #[pyfunction]
-fn decode_bf16<'py>(py: Python<'py>, c: PyReadonlyArray2<'py, u16>) -> PyResult<Bound<'py, PyArray2<f32>>> {
+fn decode_bf16<'py>(
+    py: Python<'py>,
+    c: PyReadonlyArray2<'py, u16>,
+) -> PyResult<Bound<'py, PyArray2<f32>>> {
     let (n, d) = (c.shape()[0], c.shape()[1]);
     let s = contiguous(&c, "codes")?;
-    let v = py.allow_threads(|| codec::decode_bf16(s));
+    let v = py.detach(|| codec::decode_bf16(s));
     to_2d(py, v, n, d)
 }
 
 #[pyfunction]
-fn encode_f16<'py>(py: Python<'py>, x: PyReadonlyArray2<'py, f32>) -> PyResult<Bound<'py, PyArray2<u16>>> {
+fn encode_f16<'py>(
+    py: Python<'py>,
+    x: PyReadonlyArray2<'py, f32>,
+) -> PyResult<Bound<'py, PyArray2<u16>>> {
     let (n, d) = (x.shape()[0], x.shape()[1]);
     let s = contiguous(&x, "x")?;
-    let v = py.allow_threads(|| codec::encode_f16(s));
+    let v = py.detach(|| codec::encode_f16(s));
     to_2d(py, v, n, d)
 }
 
 #[pyfunction]
-fn decode_f16<'py>(py: Python<'py>, c: PyReadonlyArray2<'py, u16>) -> PyResult<Bound<'py, PyArray2<f32>>> {
+fn decode_f16<'py>(
+    py: Python<'py>,
+    c: PyReadonlyArray2<'py, u16>,
+) -> PyResult<Bound<'py, PyArray2<f32>>> {
     let (n, d) = (c.shape()[0], c.shape()[1]);
     let s = contiguous(&c, "codes")?;
-    let v = py.allow_threads(|| codec::decode_f16(s));
+    let v = py.detach(|| codec::decode_f16(s));
     to_2d(py, v, n, d)
 }
 
@@ -154,8 +202,12 @@ fn encode_int8<'py>(
     scale: PyReadonlyArray1<'py, f32>,
 ) -> PyResult<Bound<'py, PyArray2<i8>>> {
     let (n, d) = (x.shape()[0], x.shape()[1]);
-    let (s, m, sc) = (contiguous(&x, "x")?, contiguous(&mid, "mid")?, contiguous(&scale, "scale")?);
-    let v = py.allow_threads(|| codec::encode_int8(s, d, m, sc)).map_err(err)?;
+    let (s, m, sc) = (
+        contiguous(&x, "x")?,
+        contiguous(&mid, "mid")?,
+        contiguous(&scale, "scale")?,
+    );
+    let v = py.detach(|| codec::encode_int8(s, d, m, sc)).map_err(err)?;
     to_2d(py, v, n, d)
 }
 
@@ -167,16 +219,24 @@ fn decode_int8<'py>(
     scale: PyReadonlyArray1<'py, f32>,
 ) -> PyResult<Bound<'py, PyArray2<f32>>> {
     let (n, d) = (c.shape()[0], c.shape()[1]);
-    let (s, m, sc) = (contiguous(&c, "codes")?, contiguous(&mid, "mid")?, contiguous(&scale, "scale")?);
-    let v = py.allow_threads(|| codec::decode_int8(s, d, m, sc)).map_err(err)?;
+    let (s, m, sc) = (
+        contiguous(&c, "codes")?,
+        contiguous(&mid, "mid")?,
+        contiguous(&scale, "scale")?,
+    );
+    let v = py.detach(|| codec::decode_int8(s, d, m, sc)).map_err(err)?;
     to_2d(py, v, n, d)
 }
 
 #[pyfunction]
-fn encode_binary<'py>(py: Python<'py>, x: PyReadonlyArray2<'py, f32>, mean: PyReadonlyArray1<'py, f32>) -> PyResult<Bound<'py, PyArray2<u8>>> {
+fn encode_binary<'py>(
+    py: Python<'py>,
+    x: PyReadonlyArray2<'py, f32>,
+    mean: PyReadonlyArray1<'py, f32>,
+) -> PyResult<Bound<'py, PyArray2<u8>>> {
     let (n, d) = (x.shape()[0], x.shape()[1]);
     let (s, m) = (contiguous(&x, "x")?, contiguous(&mean, "mean")?);
-    let v = py.allow_threads(|| codec::encode_binary(s, d, m)).map_err(err)?;
+    let v = py.detach(|| codec::encode_binary(s, d, m)).map_err(err)?;
     to_2d(py, v, n, codec::binary_width(d))
 }
 
@@ -192,7 +252,7 @@ fn score_f32<'py>(
     let (n, d) = (x.shape()[0], x.shape()[1]);
     let r = ranges_of(starts, ends, n)?;
     let (qs, xs) = (contiguous(&q, "q")?, contiguous(&x, "x")?);
-    let v = py.allow_threads(|| score::score_f32(qs, xs, d, &r)).map_err(err)?;
+    let v = py.detach(|| score::score_f32(qs, xs, d, &r)).map_err(err)?;
     Ok(to_1d(py, v))
 }
 
@@ -210,7 +270,9 @@ fn score_half<'py>(
     let r = ranges_of(starts, ends, n)?;
     let (qs, cs) = (contiguous(&q, "q")?, contiguous(&codes, "codes")?);
     let kind = kind.to_string();
-    let v = py.allow_threads(|| score::score_half(qs, cs, d, &kind, &r)).map_err(err)?;
+    let v = py
+        .detach(|| score::score_half(qs, cs, d, &kind, &r))
+        .map_err(err)?;
     Ok(to_1d(py, v))
 }
 
@@ -230,7 +292,9 @@ fn score_int8<'py>(
     let r = ranges_of(starts, ends, n)?;
     let (qs, cs) = (contiguous(&q, "q")?, contiguous(&codes, "codes")?);
     let (m, sc) = (contiguous(&mid, "mid")?, contiguous(&scale, "scale")?);
-    let v = py.allow_threads(|| score::score_int8(qs, cs, d, m, sc, &r)).map_err(err)?;
+    let v = py
+        .detach(|| score::score_int8(qs, cs, d, m, sc, &r))
+        .map_err(err)?;
     Ok(to_1d(py, v))
 }
 
@@ -247,7 +311,9 @@ fn score_binary<'py>(
     let n = codes.shape()[0];
     let r = ranges_of(starts, ends, n)?;
     let (qs, cs) = (contiguous(&qbits, "qbits")?, contiguous(&codes, "codes")?);
-    let v = py.allow_threads(|| score::score_binary(qs, cs, dim, &r)).map_err(err)?;
+    let v = py
+        .detach(|| score::score_binary(qs, cs, dim, &r))
+        .map_err(err)?;
     Ok(to_1d(py, v))
 }
 
@@ -260,7 +326,10 @@ fn num_threads() -> usize {
 /// Size the kernel pool once, before the first kernel call. Returns False if it was already started.
 #[pyfunction]
 fn configure_threads(n: usize) -> bool {
-    rayon::ThreadPoolBuilder::new().num_threads(n).build_global().is_ok()
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(n)
+        .build_global()
+        .is_ok()
 }
 
 /// CPU features the running machine offers (for the setup notebook / support tickets).
@@ -276,7 +345,10 @@ fn cpu_features() -> Vec<&'static str> {
             ("avx2", std::arch::is_x86_feature_detected!("avx2")),
             ("fma", std::arch::is_x86_feature_detected!("fma")),
             ("avx512f", std::arch::is_x86_feature_detected!("avx512f")),
-            ("avx512vnni", std::arch::is_x86_feature_detected!("avx512vnni")),
+            (
+                "avx512vnni",
+                std::arch::is_x86_feature_detected!("avx512vnni"),
+            ),
         ] {
             if on {
                 f.push(name);

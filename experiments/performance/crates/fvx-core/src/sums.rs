@@ -12,7 +12,10 @@ use rayon::prelude::*;
 pub fn cluster_sums(labels: &[i64], x: &[f32], d: usize, k: usize) -> Result<(Vec<f64>, Vec<i64>)> {
     let n = rows_of(x, d, "x")?;
     if labels.len() != n {
-        return Err(FvxError::Shape(format!("labels has {} rows, x has {n}", labels.len())));
+        return Err(FvxError::Shape(format!(
+            "labels has {} rows, x has {n}",
+            labels.len()
+        )));
     }
     let mut counts = vec![0i64; k];
     for &l in labels {

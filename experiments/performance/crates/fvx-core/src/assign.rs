@@ -35,7 +35,13 @@ fn better(metric: Metric, a: f32, b: f32) -> bool {
 }
 
 /// Assign each row of `x` (`n x d`) to its `topn` nearest centroids (`k x d`).
-pub fn assign(x: &[f32], centroids: &[f32], d: usize, metric: Metric, topn: usize) -> Result<Assignment> {
+pub fn assign(
+    x: &[f32],
+    centroids: &[f32],
+    d: usize,
+    metric: Metric,
+    topn: usize,
+) -> Result<Assignment> {
     let n = rows_of(x, d, "x")?;
     let k = rows_of(centroids, d, "centroids")?;
     if k == 0 {
@@ -45,7 +51,10 @@ pub fn assign(x: &[f32], centroids: &[f32], d: usize, metric: Metric, topn: usiz
         return Err(FvxError::Value("topn must be >= 1".into()));
     }
     let keep = topn.min(k);
-    let c_sq: Vec<f32> = centroids.chunks_exact(d).map(|c| c.iter().map(|v| v * v).sum()).collect();
+    let c_sq: Vec<f32> = centroids
+        .chunks_exact(d)
+        .map(|c| c.iter().map(|v| v * v).sum())
+        .collect();
     let mut scores = vec![f32::NAN; n * topn];
     let mut labels = vec![-1i64; n * topn];
     let tr = tile_rows(k);
@@ -103,7 +112,10 @@ pub fn assign(x: &[f32], centroids: &[f32], d: usize, metric: Metric, topn: usiz
                     best.clear();
                     for (j, &v) in row.iter().enumerate() {
                         if best.len() < keep || better(metric, v, best[best.len() - 1].0) {
-                            let pos = best.iter().position(|&(bv, _)| better(metric, v, bv)).unwrap_or(best.len());
+                            let pos = best
+                                .iter()
+                                .position(|&(bv, _)| better(metric, v, bv))
+                                .unwrap_or(best.len());
                             best.insert(pos, (v, j));
                             if best.len() > keep {
                                 best.pop();
@@ -117,7 +129,11 @@ pub fn assign(x: &[f32], centroids: &[f32], d: usize, metric: Metric, topn: usiz
                 }
             }
         });
-    Ok(Assignment { scores, labels, topn })
+    Ok(Assignment {
+        scores,
+        labels,
+        topn,
+    })
 }
 
 #[cfg(test)]

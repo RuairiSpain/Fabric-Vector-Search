@@ -36,8 +36,8 @@ Eventhouse, or this one).
 5. Per batch, in Rust: normalise → fused assign (sgemm tile + arg-max, the n × nlist matrix never exists) →
    encode codes (+ rescore copy).
 6. **Route** rows into `sort_buckets` contiguous cluster_id ranges; spill to local disk past `memory_budget_bytes`.
-7. **Write** buckets in order, each sorted by cluster_id, as **one Delta commit** through a streaming
-   `RecordBatchReader`. Files therefore hold narrow cluster_id ranges and delta-rs records min/max statistics, so
+7. **Write** buckets in order, each sorted by cluster_id, as bounded chunks (256 MB, one Delta commit
+   each) into the not-yet-active version. Files therefore hold narrow cluster_id ranges and delta-rs records min/max statistics, so
    `cluster_id IN (...)` reads skip most files. No `OPTIMIZE ZORDER` pass (which re-reads and rewrites everything).
 8. List sizes → centroid table; tune nprobe; activate (state table append); keep the previous version.
 
@@ -82,7 +82,7 @@ that use deletion vectors.
 | Start-up | Spark session | Python kernel | minutes → seconds on small/medium jobs |
 | Read | JVM → Arrow → pandas → per-row NumPy | DuckDB → Arrow → one flat buffer | fewer copies, no per-row objects |
 | Assign | NumPy GEMM + full argmin per chunk | fused tile GEMM + arg-max in cache | less memory traffic |
-| Write | rows in arrival order, then Z-order rewrite | sorted stream, one commit | removes one full read + write |
+| Write | rows in arrival order, then Z-order rewrite | sorted chunks, no rewrite | removes one full read + write |
 | Storage / scan bytes | float32 (4 B/dim) | bf16 2 B, int8 1 B, binary 1/8 B | 2–32× less I/O per probe |
 
 These are design expectations. Measured numbers belong in [07-benchmarking-and-acceptance](07-benchmarking-and-acceptance.md).

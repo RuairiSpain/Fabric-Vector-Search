@@ -290,7 +290,7 @@ print(r.results, r.debug["scoring"])
 
 1. **Prerequisite:** a vector index built by the root package (root notebook `01_full_index`).
 2. **Build the wheels** (see *Developer setup*) and upload both to `Files/wheels/` in your Lakehouse:
-   `fabric_vecindex-0.2.0-py3-none-any.whl` and `fabric_vecsearch_preview-0.1.0a1-py3-none-any.whl`.
+   `fabric_vecindex-0.2.1-py3-none-any.whl` and `fabric_vecsearch_preview-0.1.0a1-py3-none-any.whl`.
 3. **Create a Fabric Environment** with both wheels (plus `azure-kusto-data` for Eventhouse) and attach it
    to the notebooks. Spark executors need the wheels for the Lakehouse keyword index.
 4. Import `notebooks/*.ipynb` into the workspace and run **01_profile_and_keyword_index**:

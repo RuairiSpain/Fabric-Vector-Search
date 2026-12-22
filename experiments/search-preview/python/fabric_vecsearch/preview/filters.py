@@ -27,6 +27,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Iterable, Optional, Sequence, Union
 
+from ._time import parse_iso
+
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _OPS = {"eq": "==", "ne": "!=", "gt": ">", "ge": ">=", "lt": "<", "le": "<="}
 
@@ -152,7 +154,7 @@ def _lex(text: str):
         elif kind == "num":
             val = float(val) if any(c in val for c in ".eE") else int(val)
         elif kind == "dt":
-            val = datetime.fromisoformat(val.replace("Z", "+00:00"))
+            val = parse_iso(val)
         out.append((kind, val))
     out.append(("eof", None))
     return out

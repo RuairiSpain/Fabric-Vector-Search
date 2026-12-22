@@ -9,7 +9,7 @@ vectors and leave reranking off. See the [runtime matrix](12-sdk-feature-matrix.
 Put both wheels in a **Fabric Environment** and attach it to the notebook (installs on the driver and the
 Spark executors):
 
-- `fabric_vecindex-0.2.0-py3-none-any.whl` (root package)
+- `fabric_vecindex-0.2.1-py3-none-any.whl` (root package)
 - `fabric_vecsearch_preview-0.1.0a1-py3-none-any.whl` (this preview)
 - `azure-kusto-data` (Eventhouse only)
 

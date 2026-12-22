@@ -90,6 +90,43 @@ class TestDeltaRsLocal(unittest.TestCase):
         _, ids = mem.search(x[7], 3)
         self.assertEqual(ids[0][0], "7")
 
+    def test_chunked_write_keeps_cluster_order(self):
+        import pyarrow.parquet as pq
+        from deltalake import DeltaTable
+        from fvx_perf import DeltaRsIO
+        uri = os.path.join(self.dir, "chunks")
+        schema = {"cluster_id": "int32", "embedding": "vector"}
+        c = np.repeat(np.arange(40, dtype=np.int32), 100)
+        x = np.zeros((len(c), 8), np.float32)
+        parts = [{"cluster_id": c[i:i + 100], "embedding": x[i:i + 100]} for i in range(0, len(c), 100)]
+        io = DeltaRsIO(write_chunk_bytes=36 * 1000)      # 36 bytes a row: 4 commits of 1000 rows
+        io.write_stream(uri, iter(parts), schema)
+        spans = []
+        for f in DeltaTable(uri).file_uris():
+            got = pq.read_table(f, columns=["cluster_id"]).column(0).to_numpy()
+            self.assertTrue((np.diff(got) >= 0).all())
+            spans.append((int(got[0]), int(got[-1])))
+        spans.sort()
+        self.assertGreaterEqual(len(spans), 4)
+        self.assertTrue(all(a[1] <= b[0] for a, b in zip(spans, spans[1:])), spans)
+        self.assertEqual(io.count(uri), len(c))
+        io.write_stream(uri, iter(()), schema)
+        self.assertEqual(io.count(uri), 0)
+
+    def test_source_overwrite_keeps_search_and_partial_index_working(self):
+        x = blobs(2000, 16)
+        self._source(np.arange(2000), x, mode="overwrite")
+        st, mgr = self._mgr()
+        mgr.full_index()
+        y = blobs(1500, 16, seed=9)                      # ids 1500-1999 disappear, the rest change
+        self._source(np.arange(1500), y, mode="overwrite")
+        hit = st.search(y[3], 1).iloc[0]
+        self.assertEqual((hit["id"], hit["source"]), ("3", "unindexed"))
+        self.assertEqual(mgr.incremental_index(), 1500)
+        hit = st.search(y[3], 1).iloc[0]
+        self.assertEqual((hit["id"], hit["source"]), ("3", "index"))
+        self.assertEqual(st.io.count(st.index_table(st.read_state().index_version)), 1500)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

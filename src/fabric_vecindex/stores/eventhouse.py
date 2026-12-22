@@ -48,26 +48,26 @@ from urllib.parse import urlsplit
 import numpy as np
 
 from .. import kql
-from ..state import IndexState, to_json, utcnow
+from ..state import IndexState, parse_iso, to_json, utcnow
 from .base import IndexBusyError, StaleStateError, VectorStore
-from .spark_common import assign_dataframe, collect_vectors, to_pandas
+from .spark_common import assign_dataframe, collect_sample, collect_vectors, to_pandas
 
 KUSTO_FORMAT = "com.microsoft.kusto.spark.synapse.datasource"
 
 
 def _iso(value) -> str:
     """KQL-safe UTC literal, retaining any seventh fractional digit received as text."""
-    from datetime import datetime as _dt, timezone as _tz
+    from datetime import timezone as _tz
     if hasattr(value, "astimezone"):
         v = value if value.tzinfo else value.replace(tzinfo=_tz.utc)
         return v.astimezone(_tz.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     s = str(value)
     # Strings from Kusto can carry a seventh (100 ns) digit that datetime would truncate.
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}(?:Z|\+00:00)", s):
-        _dt.fromisoformat(s.replace("Z", "+00:00"))
+        parse_iso(s)
         return s.replace("+00:00", "Z")
     try:
-        return _iso(_dt.fromisoformat(s.replace("Z", "+00:00")))
+        return _iso(parse_iso(s))
     except ValueError:
         raise ValueError(f"not an ISO-8601 timestamp: {s!r}") from None
 
@@ -153,7 +153,7 @@ def _token(audiences, used: Optional[list] = None) -> str:
 
 class EventhouseStore(VectorStore):
     requires_ingest_replay = True  # the update policy is deliberately nontransactional
-    supports_rollback_retention = True
+    tracks_published_versions = True
 
     def __init__(self, spark, cluster_uri: str, database: str, source_table: str,
                  id_column: str = "id", vector_column: str = "embedding", metric: str = "cosine",
@@ -281,6 +281,13 @@ class EventhouseStore(VectorStore):
         rows = self.query(kql.lock_holder_query(self.names))
         return bool(rows and rows[0]["owner"] == owner)
 
+    def renew_lock(self, owner: str, op: str, ttl_minutes: int) -> bool:
+        # A new row for the same owner extends the expiry; the owner keeps its original claim time.
+        if not self.holds_lock(owner):
+            return False
+        self._checked_command(kql.lock_acquire_command(self.names, owner, op, ttl_minutes), "lease renewal")
+        return self.holds_lock(owner)
+
     def release_lock(self, owner: str) -> None:
         self._checked_command(kql.lock_release_command(self.names, owner), "lease release")
 
@@ -311,7 +318,8 @@ class EventhouseStore(VectorStore):
     def sample_source(self, n: int, until: Optional[str] = None):
         q = kql.source_rows_query(self.names, None, _iso(until) if until else None, sample_rows=n)
         pdf = to_pandas(self._spark_read(q))
-        return pdf["id"].astype(str).values, collect_vectors(pdf)
+        keep, x = collect_sample(pdf)
+        return pdf["id"].astype(str).values[keep], x
 
     # ------------------------------------------------------------------ build
     def create_version(self, version: int) -> None:
@@ -353,6 +361,32 @@ class EventhouseStore(VectorStore):
         return self._spark_read(kql.source_rows_query(self.names, _iso(after) if after else None,
                                                      _iso(until) if until else None)).cache()
 
+    def _unassignable_ids(self, src, out, assigned: int, expected: int) -> List[str]:
+        """Ids whose latest vector is invalid (wrong length, not finite, or zero for cosine).
+
+        A few are set aside so that the rest can be indexed. Many at once usually means that the
+        embedding model or its dimension changed, so that still stops the job."""
+        bad = expected - assigned
+        if bad == 0:
+            return []
+        limit = max(100, min(expected // 10, 100_000))
+        if not 0 < bad <= limit:
+            raise RuntimeError(f"Eventhouse could assign only {assigned} of {expected} latest revisions (at most "
+                               f"{limit} invalid vectors are set aside); check the source vectors and their "
+                               "dimension; watermark unchanged")
+        return [str(r["id"]) for r in src.select("id").join(out.select("id"), "id", "left_anti").collect()]
+
+    def _remove_superseded(self, version: int, ids, until: str, batch: int = 1_000) -> None:
+        """Delete the older index rows of ids whose latest revision cannot be indexed. Otherwise the
+        outdated vector would be returned again once the watermark passes the invalid revision."""
+        table = self.names.index(version)
+        for i in range(0, len(ids), batch):
+            part = ids[i:i + batch]
+            self._checked_command(kql.delete_superseded_rows_command(table, part, until), "outdated row delete")
+            left = self.query(kql.superseded_rows_query(table, part, until) + " | count")
+            if len(left) != 1 or left[0].get("Count") != 0:
+                raise RuntimeError("Eventhouse did not confirm the removal of outdated index rows; watermark unchanged")
+
     def assign_and_write(self, version: int, centroids: np.ndarray, after: Optional[str], until: Optional[str]) -> int:
         from pyspark.sql import functions as F
         self._require_ordered_schema(version)
@@ -365,9 +399,7 @@ class EventhouseStore(VectorStore):
             expected = src.count()
             out = assign_dataframe(self.spark, src, centroids, self.metric, "id", "embedding", source_order=True).cache()
             n = out.count()
-            if n != expected:
-                raise RuntimeError(f"Eventhouse could assign only {n} of {expected} latest revisions; "
-                                   "check source vectors; watermark unchanged")
+            invalid = self._unassignable_ids(src, out, n, expected)
             if n:
                 # Kusto connector writes arrays as dynamic via JSON text
                 marker = uuid.uuid4().hex
@@ -383,6 +415,12 @@ class EventhouseStore(VectorStore):
                 if confirmed != n:
                     raise RuntimeError(f"Eventhouse assignment confirmed {confirmed} of {n} rows; "
                                        "watermark left unchanged for replay")
+            if invalid:
+                if after and until:
+                    self._remove_superseded(version, invalid, _iso(until))
+                self.log("invalid_vectors_skipped", version, {"count": len(invalid), "ids": invalid[:100]})
+                warnings.warn(f"{len(invalid)} source rows have an invalid vector and are not in the index, for "
+                              f"example ids {invalid[:5]}; ingest a corrected row to index them", RuntimeWarning)
         finally:
             if out is not None:
                 out.unpersist()
@@ -527,9 +565,9 @@ class EventhouseStore(VectorStore):
             raise StaleStateError("Eventhouse generation high-water mark is unknown")
         return int(rows[0]["max_index_version"] or 0)
 
-    def rollback_generations(self) -> Optional[List[int]]:
-        # Do not scan/probe every historical table after builds when none can prove coverage.
-        return None
+    def published_versions(self) -> Optional[List[int]]:
+        published = {int(r["index_version"]) for r in self.query(kql.published_versions_query(self.names))}
+        return [v for v in self.list_versions() if v in published]
 
     def _rollback_centroids(self, version):
         table = kql._q(self.names.centroids(version))
@@ -614,6 +652,9 @@ class EventhouseStore(VectorStore):
             self.release_lock(owner)
 
     def drop_retained_version(self, version: int, expected: IndexState, owner: str) -> None:
+        """Drop a superseded version. It must have been published once: tables of a failed or foreign
+        build are left for an operator. Rollback proof is not needed, since the index is derived data
+        and Eventhouse does not reactivate old versions."""
         signature = self._state_signature(expected)
         if expected.index_version == int(version):
             raise StaleStateError(f"version {version} is the active index; refusing to drop it")
@@ -624,10 +665,8 @@ class EventhouseStore(VectorStore):
                 raise StaleStateError("Eventhouse publication is pending; refusing to prune")
 
         guard()
-        historical = self._historical_state(version)
-        if historical is None:
+        if self._historical_state(version) is None:
             raise StaleStateError("refusing to automatically drop an unpublished Eventhouse version")
-        self._check_rollback_target(historical)
         for c in kql.drop_version_commands(self.names, version):
             guard()
             self.cmd(c)
@@ -757,7 +796,7 @@ class EventhouseStore(VectorStore):
 
     def sample_recent_source(self, since: str, n: int) -> np.ndarray:
         pdf = to_pandas(self._spark_read(kql.source_rows_query(self.names, _iso(since), None, sample_rows=n)))
-        return collect_vectors(pdf) if len(pdf) else np.zeros((0, 0), "float32")
+        return collect_sample(pdf)[1]
 
     # ------------------------------------------------------------------ search
     @staticmethod

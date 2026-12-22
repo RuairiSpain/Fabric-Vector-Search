@@ -3,7 +3,7 @@
 The Spark store writes rows in arrival order and then runs `OPTIMIZE ... ZORDER BY (cluster_id)`,
 which reads and rewrites the whole index a second time. Here rows are routed into
 `sort_buckets` contiguous cluster_id ranges while they are assigned, each bucket is sorted, and
-the buckets are streamed to Delta in order in a single commit. Every Parquet file then covers a
+the buckets are streamed to Delta in order, in bounded chunks. Every Parquet file then covers a
 narrow cluster_id range, so a search that filters `cluster_id IN (...)` skips most files using the
 min/max statistics delta-rs writes.
 

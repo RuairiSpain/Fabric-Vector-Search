@@ -26,6 +26,8 @@ from dataclasses import dataclass, field as dc_field
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
+from .._time import parse_iso
+
 
 class ODataError(ValueError):
     pass
@@ -196,7 +198,7 @@ def _lex(text: str):
         elif k == "num":
             v = float(v) if any(c in v for c in ".eEIN") else int(v)
         elif k == "dt":
-            v = datetime.fromisoformat(v.replace("Z", "+00:00"))
+            v = parse_iso(v)
         out.append((k, v))
     out.append(("eof", None))
     return out
@@ -726,7 +728,7 @@ def _get(doc: Any, parts: Sequence[str]):
 def _norm(v):
     if isinstance(v, str) and re.match(r"^\d{4}-\d{2}-\d{2}T", v):
         try:
-            return _utc(datetime.fromisoformat(v.replace("Z", "+00:00")))
+            return _utc(parse_iso(v))
         except ValueError:
             return v
     if isinstance(v, datetime):

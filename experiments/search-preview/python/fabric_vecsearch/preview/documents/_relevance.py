@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from .._time import parse_iso
 from ._analysis import build_analyzer, values_at
 from ._odata import _norm, haversine_km, point_of
 
@@ -85,7 +86,7 @@ def _typed(x: str, f):
     if t in ("Edm.Double", "Edm.Single", "Edm.Half"):
         return float(x)
     if t == "Edm.DateTimeOffset":
-        return datetime.fromisoformat(x.replace("Z", "+00:00"))
+        return parse_iso(x)
     return x
 
 
@@ -238,7 +239,7 @@ def facet_rows_to_result(spec: FacetSpec, index, rows: List[dict]) -> List[Dict[
         if spec.kind == "range":
             v = int(v)
         elif isinstance(v, str) and t == "Edm.DateTimeOffset":
-            v = datetime.fromisoformat(v.replace("Z", "+00:00"))
+            v = parse_iso(v)
         elif isinstance(v, float) and t in ("Edm.Int32", "Edm.Int64", "Edm.Int16") and v.is_integer():
             v = int(v)
         counts[v] = counts.get(v, 0) + int(r.get("Count") or 0)

@@ -528,15 +528,17 @@ class TextQuery:
             p = n.text.lower()
             return f"{col} has_prefix {_s(p)}" if p else None
         cls = "[^ ]" if f.hidden else "\\w"
+        # built outside the f-strings: Python 3.10 and 3.11 allow no backslash inside {...}
+        start, end = "(?i)(?:^|[^\\w])", "(?:$|[^\\w])"
         if n.kind == "wildcard":
-            return f"{col} matches regex {_s('(?i)(?:^|[^\\w])' + _wild_to_rx(n.text, cls) + '(?:$|[^\\w])')}"
+            return f"{col} matches regex {_s(start + _wild_to_rx(n.text, cls) + end)}"
         if n.kind == "regex":
-            return f"{col} matches regex {_s('(?i)(?:^|[^\\w])(?:' + n.text + ')(?:$|[^\\w])')}"
+            return f"{col} matches regex {_s(start + '(?:' + n.text + ')' + end)}"
         if n.kind == "fuzzy":
             w = n.text.lower()
             if n.fuzz == 0:
                 return f"{col} has {_s(w)}"
-            return f"{col} matches regex {_s('(?i)(?:^|[^\\w])' + _fuzzy_rx(w, cls) + '(?:$|[^\\w])')}"
+            return f"{col} matches regex {_s(start + _fuzzy_rx(w, cls) + end)}"
         return None
 
     # ------------------------------------------------------------------ Python

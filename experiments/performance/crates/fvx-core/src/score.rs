@@ -30,7 +30,10 @@ where
 
 fn check_query(q: &[f32], d: usize) -> Result<()> {
     if q.len() != d {
-        return Err(FvxError::Shape(format!("query has {} dims, codes have {d}", q.len())));
+        return Err(FvxError::Shape(format!(
+            "query has {} dims, codes have {d}",
+            q.len()
+        )));
     }
     Ok(())
 }
@@ -42,15 +45,29 @@ pub fn score_f32(q: &[f32], x: &[f32], d: usize, ranges: &[(usize, usize)]) -> R
 }
 
 /// `kind` = "bfloat16" or "float16"; codes are the raw 16-bit patterns.
-pub fn score_half(q: &[f32], codes: &[u16], d: usize, kind: &str, ranges: &[(usize, usize)]) -> Result<Vec<f32>> {
+pub fn score_half(
+    q: &[f32],
+    codes: &[u16],
+    d: usize,
+    kind: &str,
+    ranges: &[(usize, usize)],
+) -> Result<Vec<f32>> {
     let n = rows_of(codes, d, "codes")?;
     check_query(q, d)?;
     match kind {
         "bfloat16" => score_ranges(n, ranges, |r| {
-            codes[r * d..(r + 1) * d].iter().zip(q).map(|(&c, &v)| bf16::from_bits(c).to_f32() * v).sum()
+            codes[r * d..(r + 1) * d]
+                .iter()
+                .zip(q)
+                .map(|(&c, &v)| bf16::from_bits(c).to_f32() * v)
+                .sum()
         }),
         "float16" => score_ranges(n, ranges, |r| {
-            codes[r * d..(r + 1) * d].iter().zip(q).map(|(&c, &v)| f16::from_bits(c).to_f32() * v).sum()
+            codes[r * d..(r + 1) * d]
+                .iter()
+                .zip(q)
+                .map(|(&c, &v)| f16::from_bits(c).to_f32() * v)
+                .sum()
         }),
         other => Err(FvxError::Value(format!("unknown half codec '{other}'"))),
     }
@@ -69,7 +86,9 @@ pub fn score_int8(
     let n = rows_of(codes, d, "codes")?;
     check_query(q, d)?;
     if mid.len() != d || scale.len() != d {
-        return Err(FvxError::Shape(format!("int8 parameters must have length {d}")));
+        return Err(FvxError::Shape(format!(
+            "int8 parameters must have length {d}"
+        )));
     }
     let qm = dot(q, mid);
     let qs: Vec<f32> = q.iter().zip(scale).map(|(a, b)| a * b).collect();
@@ -95,7 +114,8 @@ pub fn hamming(a: &[u8], b: &[u8]) -> u32 {
     let main = a.len() / 8 * 8;
     let mut h = 0u32;
     for (ca, cb) in a[..main].chunks_exact(8).zip(b[..main].chunks_exact(8)) {
-        let x = u64::from_ne_bytes(ca.try_into().expect("8 bytes")) ^ u64::from_ne_bytes(cb.try_into().expect("8 bytes"));
+        let x = u64::from_ne_bytes(ca.try_into().expect("8 bytes"))
+            ^ u64::from_ne_bytes(cb.try_into().expect("8 bytes"));
         h += x.count_ones();
     }
     for (x, y) in a[main..].iter().zip(&b[main..]) {
@@ -105,13 +125,23 @@ pub fn hamming(a: &[u8], b: &[u8]) -> u32 {
 }
 
 /// `qbits` is the query encoded with the same binary codec (width ceil(d/8) bytes).
-pub fn score_binary(qbits: &[u8], codes: &[u8], d: usize, ranges: &[(usize, usize)]) -> Result<Vec<f32>> {
+pub fn score_binary(
+    qbits: &[u8],
+    codes: &[u8],
+    d: usize,
+    ranges: &[(usize, usize)],
+) -> Result<Vec<f32>> {
     let w = binary_width(d);
     let n = rows_of(codes, w, "codes")?;
     if qbits.len() != w {
-        return Err(FvxError::Shape(format!("query code has {} bytes, expected {w}", qbits.len())));
+        return Err(FvxError::Shape(format!(
+            "query code has {} bytes, expected {w}",
+            qbits.len()
+        )));
     }
-    score_ranges(n, ranges, |r| d as f32 - 2.0 * hamming(qbits, &codes[r * w..(r + 1) * w]) as f32)
+    score_ranges(n, ranges, |r| {
+        d as f32 - 2.0 * hamming(qbits, &codes[r * w..(r + 1) * w]) as f32
+    })
 }
 
 #[cfg(test)]

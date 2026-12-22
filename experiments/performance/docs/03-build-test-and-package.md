@@ -40,7 +40,7 @@ maturin build --release --manylinux 2_28 --out dist                 # on a Linux
 docker run --rm -v "$(pwd)/../..":/io -w /io/experiments/performance \
   ghcr.io/pyo3/maturin build --release --manylinux 2_28 --out dist
 pip wheel --no-deps -w dist ../..                                    # root package wheel (pure Python)
-ls dist/   # fvx_perf-0.1.0-cp310-abi3-manylinux_2_28_x86_64.whl  fabric_vecindex-0.2.0-py3-none-any.whl
+ls dist/   # fvx_perf-0.1.0-cp310-abi3-manylinux_2_28_x86_64.whl  fabric_vecindex-0.2.1-py3-none-any.whl
 ```
 
 Check the wheel before shipping:

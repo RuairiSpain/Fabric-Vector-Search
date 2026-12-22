@@ -24,11 +24,16 @@ class IndexBusyError(RuntimeError):
 
 class VectorStore(ABC):
     metric: str = "cosine"
-    supports_rollback_retention = False
+    tracks_published_versions = False
 
     # ---- coordination (optional; the defaults suit single-process stores)
     def acquire_lock(self, owner: str, op: str, ttl_minutes: int) -> bool:
         """Take the index lease. Only one build / partial index / maintenance job may hold it."""
+        return True
+
+    def renew_lock(self, owner: str, op: str, ttl_minutes: int) -> bool:
+        """Extend a lease owner still holds; False if it was lost. Stores whose lease does not
+        expire keep this default. Called from a background thread."""
         return True
 
     def release_lock(self, owner: str) -> None:
@@ -51,8 +56,9 @@ class VectorStore(ABC):
         """Versions whose tables exist, or None if the store cannot tell."""
         return None
 
-    def rollback_generations(self) -> Optional[List[int]]:
-        """Confirmed, complete, retained published generations, or None if uncertain."""
+    def published_versions(self) -> Optional[List[int]]:
+        """Versions that were active at some point and whose tables still exist, or None if unknown.
+        keep_versions counts these, so a failed build never displaces a version that served queries."""
         return None
 
     def generation_floor(self) -> int:

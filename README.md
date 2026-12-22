@@ -4,7 +4,7 @@ A **drop-in approximate nearest-neighbour (ANN) index** for embeddings you alrea
 Fabric **Eventhouse** (KQL database) or **Lakehouse** (Delta tables). It is built for
 **semantic similarity search with cosine similarity**.
 
-> Status: solution accelerator, version 0.2.0 (pre-release). It is not a built-in Fabric feature.
+> Status: solution accelerator, version 0.2.1 (pre-release). It is not a built-in Fabric feature.
 > Run `notebooks/05_validation.ipynb` on your own data before relying on it in production.
 
 ## Why
@@ -22,7 +22,7 @@ lets this accelerator re-index automatically when the data drifts.
 ## What's in the box
 
 ```
-src/fabric_vecindex/        Python package (also shipped as a wheel in dist/)
+src/fabric_vecindex/        Python package (build a wheel with pip, see below)
   config.py                 IndexConfig (build/search) and ReindexPolicy (admin thresholds)
   vectors.py                validation and L2 normalisation for cosine
   trainer.py                e-means: FAISS NumpyEmeans if installed, built-in NumPy e-means otherwise
@@ -37,16 +37,15 @@ notebooks/                  01 full index, 02 partial index, 03 search, 04 maint
 kql/                        rendered Eventhouse objects and search examples for review
 docs/                       plan, decision guide, architecture, quickstarts, thresholds, validation, operations
 tests/                      unit tests (python -m unittest discover tests)
+tests_spark/                Lakehouse store on real local Spark + Delta (python -m pytest tests_spark)
 ```
 
 ## Five-minute start
 
-1. Upload `dist/fabric_vecindex-0.2.0-py3-none-any.whl` to a Fabric **Environment**, together
-   with `faiss-cpu>=1.16` (optional but faster) and `azure-kusto-data` (Eventhouse only). Then
+1. Build the wheel in a clone of this repository: `python -m pip wheel --no-deps -w dist .`
+   There is no published release yet. Upload `dist/fabric_vecindex-0.2.1-py3-none-any.whl` to a
+   Fabric **Environment**, together with `faiss-cpu>=1.16` (optional but faster) and `azure-kusto-data` (Eventhouse only). Then
    attach the Environment to the notebooks.
-   For production, take the wheel from a GitHub release instead of `dist/`: release wheels
-   come with `SHA256SUMS` and a build provenance attestation, which you can check with
-   `gh attestation verify fabric_vecindex-0.2.0-py3-none-any.whl --repo <owner>/<repo>`.
 2. Import the five notebooks into your workspace and set the parameters cell: `STORE`,
    `SOURCE_TABLE`, `ID_COLUMN`, `VECTOR_COLUMN`, and the Eventhouse URI and database if you use one.
 3. Run **01_full_index**, then **05_validation**. Every check should show PASS.

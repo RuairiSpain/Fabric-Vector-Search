@@ -72,7 +72,7 @@ def render() -> str:
             "//      key-based pruning is pending generation-wide verification (docs/07)."]
     for c in [c for c in kql.version_table_commands(n, 1, partitioned=True) if "cluster_key" in c]:
         out += [c, ""]
-    out += ["// ---- 8. Retire an old version (the manager keeps the previous version for rollback)"]
+    out += ["// ---- 8. Retire an old version (the manager keeps the previous version)"]
     out += kql.drop_version_commands(n, 1)
     return "\n".join(out) + "\n"
 

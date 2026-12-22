@@ -155,7 +155,7 @@ Docs_VecIndex_v1 | where write_id == "example-compaction-batch" | summarize copi
 
 .alter table Docs_VecIndex_v1 policy partitioning @'{"PartitionKeys": [{"ColumnName": "cluster_key", "Kind": "Hash", "Properties": {"Function": "XxHash64", "MaxPartitionCount": 256, "Seed": 1, "PartitionAssignmentMode": "Uniform"}}]}'
 
-// ---- 8. Retire an old version (the manager keeps the previous version for rollback)
-.drop function Docs_VecAssign_v1 ifexists
+// ---- 8. Retire an old version (the manager keeps the previous version)
 .drop table Docs_VecIndex_v1 ifexists
 .drop table Docs_VecCentroids_v1 ifexists
+.drop function Docs_VecAssign_v1 ifexists

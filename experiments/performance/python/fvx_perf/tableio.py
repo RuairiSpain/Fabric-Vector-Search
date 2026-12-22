@@ -213,11 +213,27 @@ def arrow_schema(schema: Dict[str, str]):
 
 def _fetch_arrow(rel):
     """DuckDB relation -> pyarrow.Table across DuckDB versions."""
-    for meth in ("fetch_arrow_table", "arrow", "to_arrow_table"):
+    for meth in ("to_arrow_table", "fetch_arrow_table", "arrow"):
         if hasattr(rel, meth):
             out = getattr(rel, meth)()
             return out.read_all() if hasattr(out, "read_all") else out
     raise RuntimeError("this DuckDB version cannot return Arrow tables")
+
+
+def _chunks(batches: Iterable[Batch], max_bytes: int) -> Iterator[Batch]:
+    """Join consecutive batches, in order, into batches of about max_bytes."""
+    parts, size = [], 0
+    for b in batches:
+        if not batch_len(b):
+            continue
+        n = sum(np.asarray(v).nbytes for v in b.values())
+        if parts and size + n > max_bytes:
+            yield concat(parts)
+            parts, size = [], 0
+        parts.append(b)
+        size += n
+    if parts:
+        yield concat(parts)
 
 
 # ============================================================================ delta-rs implementation
@@ -228,7 +244,8 @@ class DeltaRsIO(TableIO):
 
     def __init__(self, storage_options: Optional[Callable[[], dict]] = None, threads: Optional[int] = None,
                  vector_columns: Sequence[str] = (), binary_columns: Sequence[str] = ("code", "rescore"),
-                 remover: Optional[Callable[[str], None]] = None):
+                 remover: Optional[Callable[[str], None]] = None, write_chunk_bytes: int = 256 * 1024 ** 2):
+        self.write_chunk_bytes = int(write_chunk_bytes)
         self._so = storage_options or (lambda: None)
         self.threads = threads
         self.vector_columns = set(vector_columns) | {"embedding", "centroid"}
@@ -286,11 +303,11 @@ class DeltaRsIO(TableIO):
 
     def count(self, uri, filters=(), version=None):
         con, rel = self._rel(uri, None, filters, version, tail="")
-        return int(con.sql(f"SELECT count(*) FROM t{sql_where(filters)}").fetchone()[0])
+        return int(con.sql(f"SELECT count(*) FROM t{sql_where(filters)}").fetchall()[0][0])
 
     def max(self, uri, column):
         con, _ = self._rel(uri, [column], (), None)
-        v = con.sql(f"SELECT max({_sql_ident(column)}) FROM t").fetchone()[0]
+        v = con.sql(f"SELECT max({_sql_ident(column)}) FROM t").fetchall()[0][0]
         return v
 
     def value_counts(self, uri, column):
@@ -328,19 +345,24 @@ class DeltaRsIO(TableIO):
                         storage_options=self._so(), **kw)
 
     def write_stream(self, uri, batches, schema, mode="overwrite", configuration=None):
-        """One Delta commit for the whole stream; files are written in stream order, so a
-        stream sorted by cluster_id gives files with tight cluster_id min/max statistics."""
-        import pyarrow as pa
-        from deltalake import write_deltalake
-        sch = arrow_schema(schema)
+        """Write the stream in order, one Delta commit per chunk of about write_chunk_bytes.
 
-        def gen():
-            for b in batches:
-                if batch_len(b):
-                    yield from batch_to_arrow(b, schema).to_batches()
-        reader = pa.RecordBatchReader.from_batches(sch, gen())
-        kw = {"schema_mode": "overwrite"} if mode == "overwrite" else {}
-        write_deltalake(uri, reader, mode=mode, configuration=configuration, storage_options=self._so(), **kw)
+        A stream sorted by cluster_id gives sorted files with tight cluster_id min/max statistics.
+        delta-rs (seen from 1.4) hands the record batches of one write to parallel writers, which
+        interleaves them, so each chunk is passed as a single record batch. The commits are not
+        atomic together: only write to a table that no reader uses yet (an index version before
+        activation)."""
+        from deltalake import write_deltalake
+        first = True
+        for chunk in _chunks(batches, self.write_chunk_bytes):
+            kw = {"schema_mode": "overwrite"} if first and mode == "overwrite" else {}
+            write_deltalake(uri, batch_to_arrow(chunk, schema).combine_chunks(), mode=mode if first else "append",
+                            configuration=configuration if first else None, storage_options=self._so(), **kw)
+            first = False
+        if first:                                   # no rows: still create (or empty) the table
+            kw = {"schema_mode": "overwrite"} if mode == "overwrite" else {}
+            write_deltalake(uri, arrow_schema(schema).empty_table(), mode=mode, configuration=configuration,
+                            storage_options=self._so(), **kw)
 
     def merge_upsert(self, uri, batch, schema, key):
         if not batch_len(batch):
