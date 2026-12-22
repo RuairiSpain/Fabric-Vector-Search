@@ -23,7 +23,7 @@ from typing import Optional
 
 import numpy as np
 
-from .._native.kernels import assign, cluster_sums
+from .kernels import assign, cluster_sums
 from .vectors import l2_normalize
 
 

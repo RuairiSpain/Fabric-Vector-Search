@@ -6,7 +6,6 @@ Version 1.0 replaces three packages. The old import paths are gone and there are
 |---|---|
 | `fabric-vecindex` (`fabric_vecindex`) | `fabric_search.indexing` |
 | `fabric-vecsearch-preview` (`fabric_vecsearch.preview`) | `fabric_search` |
-| `fvx-perf` (`fvx_perf`) | `fabric-search-native`, used automatically when installed |
 
 ## What happens to existing data
 

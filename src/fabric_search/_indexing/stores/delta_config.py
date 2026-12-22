@@ -24,7 +24,7 @@ class DeltaStoreConfig:
     spill_dir: Optional[str] = None         # default: a temp folder on the notebook's local disk
     codec_calibration_rows: int = 100_000   # int8 percentiles / binary means are fitted on this many rows
     state_cache_seconds: float = 5.0        # search() re-reads the state table at most this often
-    threads: Optional[int] = None           # Rust thread pool size (None = all vCores)
+    threads: Optional[int] = None           # DuckDB thread count (None = all vCores)
 
     def __post_init__(self):
         if self.vector_codec not in CODECS:

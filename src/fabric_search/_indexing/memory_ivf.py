@@ -1,7 +1,7 @@
 """In-memory IVF search over compressed codes (millisecond queries inside a notebook session).
 
 Rows are kept sorted by cluster_id with a CSR offset array, so probing a list is a contiguous
-slice and one native call scores all probed lists. Memory = rows x codec bytes (+ rescore copy).
+slice and one NumPy call scores all probed lists. Memory = rows x codec bytes (+ rescore copy).
 """
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from typing import Optional
 
 import numpy as np
 
-from .._native import kernels as K
+from . import kernels as K
 from .codecs import Codec
 
 

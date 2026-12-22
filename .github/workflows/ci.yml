@@ -1,5 +1,5 @@
-# CI for fabric-search: unit tests, generated files, the Lakehouse store on real Spark, the optional Rust
-# kernels (native/), and wheels tested as installed packages. Tags v* publish a GitHub release.
+# CI for fabric-search: unit tests, generated files, the Lakehouse store on real Spark,
+# and wheels tested as installed packages. Tags v* publish a GitHub release.
 # Supply chain: actions are pinned to full commit SHAs with the tag as a comment. After adding one, run
 # `python tools/pin_actions.py` where `gh` is signed in; the `generated` job fails on unpinned actions.
 name: ci
@@ -17,9 +17,6 @@ permissions:
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
-
-env:
-  CARGO_TERM_COLOR: always
 
 jobs:
   test:
@@ -88,54 +85,17 @@ jobs:
       - run: python -m pip install "pyspark==4.0.1" "delta-spark==4.0.0" numpy "pandas<3" "pyarrow>=15" pytest
       - run: python -m pytest -q tests_spark
 
-  rust:
-    name: Rust fmt / clippy / test
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: native
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install the pinned toolchain (rust-toolchain.toml)
-        run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: native
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo test --locked -p fvx-core --release
-      - name: Kernel smoke benchmark
-        run: cargo run --locked --release -p fvx-core --example kernels -- 50000 256 256
-
-  supply-chain:
-    name: Licences and advisories (cargo-deny)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
-        with:
-          manifest-path: native/Cargo.toml
-          command: check advisories licenses bans sources
-
   wheels:
     name: Build wheels
-    needs: [test, rust]
+    needs: [test]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      # before maturin: its container runs as root and would create a dist/ this user cannot write to
       - name: fabric-search (pure Python)
         run: python -m pip wheel --no-deps -w dist .
-      - name: fabric-search-native (manylinux_2_28 x86_64, abi3)
-        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
-        with:
-          working-directory: native
-          target: x86_64
-          manylinux: "2_28"
-          args: --release --locked --out ../dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheels
@@ -162,8 +122,6 @@ jobs:
           name: wheels
           path: dist
       - run: python -m pip install dist/*.whl numpy pandas pytest "cryptography>=42" "deltalake>=1.0" "duckdb>=1.1" "pyarrow>=15"
-      - name: Native module must load
-        run: python -c "import fabric_search_native as n; print(n.__version__, n.cpu_features())"
       - run: python -m pytest -q tests
       - name: Benchmarks (recorded, not gated)
         run: python benchmarks/run_benchmarks.py --rows 100000 --dim 384 --nlist 512 --codec-rows 20000
@@ -175,7 +133,7 @@ jobs:
   release:
     name: GitHub release (tags v*)
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [wheel-test, client-only, generated, spark, supply-chain]
+    needs: [wheel-test, client-only, generated, spark]
     runs-on: ubuntu-latest
     permissions:
       contents: write

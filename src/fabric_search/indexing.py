@@ -18,7 +18,6 @@ _WHERE = {
     "ReindexDecision": "health", "VectorIndexManager": "manager", "EventhouseStore": "stores.eventhouse",
     "SparkLakehouseStore": "stores.spark_lakehouse", "DeltaLakehouseStore": "stores.delta_lakehouse",
     "DeltaStoreConfig": "stores.delta_config", "tables_uri": "stores.onelake", "IndexBusyError": "stores.base",
-    "backend_info": "_native._backend", "codec_benchmark": "_native.bench", "kernel_benchmark": "_native.bench",
     "validation": "validation", "exact_search": "ivf", "recall_at_k": "ivf", "autotune_nprobe": "ivf",
     "filtered_recall": "_query.evaluation", "relevance_report": "_query.evaluation",
     "ranking_metrics": "_query.evaluation",
@@ -30,7 +29,7 @@ def __getattr__(name):
     if name not in _WHERE:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     where = _WHERE[name]
-    package = "fabric_search." if where.startswith(("_engines", "_query", "_native")) else "fabric_search._indexing."
+    package = "fabric_search." if where.startswith(("_engines", "_query")) else "fabric_search._indexing."
     module = _import(package + where)
     return module if name == "validation" else getattr(module, name)
 
