@@ -1,5 +1,6 @@
 """An in-memory Eventhouse that keeps the tables, policies and functions the index build works with."""
 import re
+import zlib
 
 from test_sdk import FakeKusto
 from fabric_search import HttpResponseError
@@ -60,7 +61,7 @@ class FakeEventhouse(FakeKusto):
         slices = re.search(r"hash\(tostring\((.+?)\), (\d+)\) == (\d+)", csl)
         if slices:
             key, n, i = _name(slices.group(1)), int(slices.group(2)), int(slices.group(3))
-            rows = [r for r in rows if hash(str(r[key])) % n == i]
+            rows = [r for r in rows if zlib.crc32(str(r[key]).encode()) % n == i]
         if csl.endswith("| take 1 | count"):
             return [[{"Count": min(1, len(rows))}]]
         if csl.endswith("| count"):

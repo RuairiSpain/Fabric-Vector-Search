@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 import unittest
+import zlib
 import warnings
 from unittest.mock import Mock, patch
 
@@ -85,7 +86,7 @@ def order_oracle(rows, *, descending=True):
 
 
 def hashing_vectorizer(text, _vectorizer=None):
-    rnd = random.Random(hash(text) % (2 ** 31))
+    rnd = random.Random(zlib.crc32(text.encode()))      # hash() differs in every process
     return [rnd.gauss(0, 1) for _ in range(DIM)]
 
 
