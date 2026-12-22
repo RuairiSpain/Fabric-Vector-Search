@@ -6,6 +6,7 @@ __pycache__/
 .ipynb_checkpoints/
 /build/
 /dist/
+/site/_site/
 spark-warehouse/
 metastore_db/
 derby.log

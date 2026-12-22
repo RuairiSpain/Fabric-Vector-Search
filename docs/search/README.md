@@ -5,6 +5,7 @@ the Eventhouse directly; there is no search service to deploy.
 
 | Guide | Contents |
 |---|---|
+| [0. Project overview](00-project-overview.md) | architecture, indexing and search examples, sequences and permission flow |
 | [1. Getting started](01-getting-started.md) | install, create an index, build it, search |
 | [2. Indexes and ingestion](02-indexes-and-ingestion.md) | fields, vector profiles, analyzers, data sources, skills, builds, vector index upkeep |
 | [3. Queries](03-queries.md) | hybrid search, filters, facets, highlights, paging, Lucene syntax, suggestions |
@@ -18,5 +19,7 @@ the Eventhouse directly; there is no search service to deploy.
 | [11. Performance](11-performance.md) | what a search costs, modelled latency, how to measure |
 | [12. Feature matrix](12-feature-matrix.md) | every feature, where it runs, and the test that covers it |
 | [13. Migration](13-migration.md) | from `fabric-vecindex`, `fabric-vecsearch-preview` and the Azure AI Search names |
+| [14. SDK reference](14-sdk-reference.md) | supported clients, methods, models, options and environment variables |
+| [15. Search parameters](15-search-parameters.md) | query controls, examples, and guidance on when to use them |
 
 The guides in [docs/](../) describe the vector index itself: architecture, thresholds, operations and cost.
