@@ -1,0 +1,945 @@
+"""Security contracts. All network-facing calls use fake transports."""
+import json
+import os
+import sys
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Event
+from unittest.mock import Mock, patch
+
+import test_sdk
+from test_sdk import overlap_reranker
+
+from fabric_search import ClientAuthenticationError, HttpResponseError, SearchClient
+from fabric_search._query.ai import QueryVectorizer
+from fabric_search._security.encryption import DataKeyMissing, FieldCipher, KeyVaultKeyWrapper
+from fabric_search import _destinations
+from fabric_search._engines.engine import EventhouseEngine, LocalEngine
+from fabric_search.exceptions import EventhouseQueryError, ResourceNotFoundError
+from fabric_search._http import HttpPipeline, Response
+from fabric_search._engines.kql import sample_query
+from fabric_search._engines.kusto import KustoConnection
+from fabric_search._query.plan_builder import InvalidOrderBy
+from fabric_search.identity import (KUSTO_SCOPE, CallableTokenCredential, OnBehalfOf, StaticTokenCredential,
+                                    trust_kusto_hosts, wrap)
+from fabric_search.indexes import SearchIndexClient
+from fabric_search.knowledgebases import KnowledgeBaseClient
+from fabric_search._ingest.reader import Reader
+from fabric_search._ingest.skills import SkillRunner
+from fabric_search.indexes.models import (AzureMLVectorizer, ComplexField, DataSource, EncryptionKey, SearchableField,
+                                          SearchIndex, SearchSuggester, SemanticConfiguration, SimpleField, WebApiSkill,
+                                          WebApiVectorizer, _Model)
+
+ALICE, BOB = "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"
+KUSTO = "https://cluster.kusto.fabric.microsoft.com"
+KUSTO_HOST = "cluster.kusto.fabric.microsoft.com"
+
+
+def secured_index():
+    index = SearchIndex(
+        name="catalog", fields=[
+            SimpleField(name="id", type="Edm.String", key=True),
+            SearchableField(name="title"),
+            SearchableField(name="internal", retrievable=False, facetable=True),
+            SimpleField(name="owners", type="Collection(Edm.String)", filterable=True, retrievable=False,
+                        permission_filter="userIds"),
+            ComplexField(name="details", collection=True, fields=[
+                SearchableField(name="summary"), SearchableField(name="notes", retrievable=False)]),
+        ], suggesters=[SearchSuggester(name="sg", source_fields=["title", "internal", "details/summary"])],
+        semantic_configurations=[SemanticConfiguration(name="ineligible", content_fields=["internal"])])
+    docs = [
+        {"id": "a", "title": "apricot", "internal": "apple", "owners": [ALICE],
+         "details": [{"summary": "pear", "notes": "plum"}]},
+        {"id": "b", "title": "avocado", "internal": "asparagus", "owners": [BOB]},
+    ]
+    return index, docs
+
+
+def identities(token):
+    return {"a": ALICE, "b": BOB}[token], ()
+
+
+def kusto_response(columns, rows, status=(), *, include_status=True, additional=()):
+    def table(cols, data):
+        return {"Columns": [{"ColumnName": name} for name in cols], "Rows": data}
+
+    tables = [table(columns, rows)] + [table(cols, data) for cols, data in additional]
+    if include_status:
+        entries = [[i, "QueryResult", "PrimaryResult"] for i in range(len(tables))]
+        entries.append([len(tables), "QueryStatus", "QueryStatus"])
+        tables += [table(["Timestamp", "Severity", "SeverityName", "StatusCode", "StatusDescription"], status),
+                   table(["Ordinal", "Kind", "Name"], entries)]
+    return Response(200, {}, json.dumps({"Tables": tables}).encode())
+
+
+class TestSuggestionSort(unittest.TestCase):
+    def setUp(self):
+        self.index = SearchIndex(
+            name="catalog", fields=[
+                SimpleField(name="id", type="Edm.String", key=True),
+                SearchableField(name="title", sortable=True),
+                SimpleField(name="priority", type="Edm.Int32", sortable=True),
+                SimpleField(name="category", type="Edm.String"),
+            ], suggesters=[SearchSuggester(name="sg", source_fields=["title"])])
+        self.engine = LocalEngine(self.index, [
+            {"id": "a", "title": "apple", "priority": 1, "category": "fruit"},
+            {"id": "b", "title": "apricot", "priority": 2, "category": "fruit"},
+            {"id": "c", "title": "avocado", "priority": 2, "category": "fruit"},
+        ])
+
+    def test_local_schema_and_direction_contract(self):
+        client = SearchClient(None, "catalog", None, engine=self.engine)
+        with patch.object(self.engine, "sample_rows", wraps=self.engine.sample_rows) as sample_rows:
+            for clause, error in (
+                ("category desc", "not sortable"), ("unknown", "unknown sort field"),
+                ("title ascending", "asc or desc"), ("title asc desc", "asc or desc"),
+                (" ", "asc or desc"),
+            ):
+                with self.subTest(clause=clause):
+                    with self.assertRaisesRegex(ValueError, error):
+                        client.suggest("a", "sg", order_by=[clause])
+                    with self.assertRaisesRegex(ValueError, error):
+                        list(client.search("*", order_by=[clause]))
+            with self.assertRaisesRegex(ValueError, "unknown sort field"):
+                client.suggest("a", "sg", order_by=["search.score() desc"])
+            sample_rows.assert_not_called()
+        order = ["priority DESC", "title"]
+        self.assertEqual([r["id"] for r in client.suggest("a", "sg", order_by=order, top=2)], ["b", "c"])
+        self.assertEqual([r["id"] for r in client.search("*", order_by=order)], ["b", "c", "a"])
+        self.assertEqual([r["id"] for r in client.suggest("a", "sg", order_by=tuple(order), top=2)], ["b", "c"])
+        self.assertEqual([r["id"] for r in client.search("*", order_by=tuple(order))], ["b", "c", "a"])
+        self.assertEqual(len(list(client.search("*", order_by=["search.score() desc"]))), 3)
+
+    def test_local_wrong_sort_types_raise_typed_validation_error(self):
+        client = SearchClient(None, "catalog", None, engine=self.engine)
+        for order_by in (1, False, {"title": "asc"}, ["title asc", 1], b""):
+            with self.subTest(order_by=order_by):
+                with self.assertRaises(InvalidOrderBy):
+                    list(client.search("*", order_by=order_by))
+                with self.assertRaises(InvalidOrderBy):
+                    client.suggest("a", "sg", order_by=order_by)
+
+    def test_eventhouse_validates_before_candidate_query(self):
+        conn = Mock()
+        conn.query.return_value = [[], [{"_ambiguous": 0}]]
+        client = SearchClient(None, "catalog", None, engine=EventhouseEngine(conn),
+                              index_definition=self.index)
+        with self.assertRaisesRegex(ValueError, "not sortable"):
+            client.suggest("a", "sg", order_by=["category asc"])
+        with self.assertRaisesRegex(ValueError, "asc or desc"):
+            client.suggest("a", "sg", order_by=["title ascending"])
+        conn.query.assert_not_called()
+        client.suggest("a", "sg", order_by=["priority DESC", "title"], top=2)
+        conn.query.assert_called_once()
+        self.assertIn(" | sort by priority desc, title asc | take 2 | project ", conn.query.call_args.args[0])
+
+    def test_ordering_refuses_hidden_non_scalar_and_unsupported_score_before_queries(self):
+        self.index.fields.extend([SimpleField(name="internal", type="Edm.String", sortable=True, retrievable=False),
+                                  SimpleField(name="tags", type="Collection(Edm.String)", sortable=True)])
+        conn = Mock()
+        backend = EventhouseEngine(conn)
+        client = SearchClient(None, "catalog", None, index_definition=self.index, engine=backend)
+        for clause in ("internal desc", "tags asc", "search.score() asc", "search.score ASC"):
+            with self.subTest(clause=clause), self.assertRaises(InvalidOrderBy):
+                client.search("*", order_by=clause)
+        conn.query.assert_not_called()
+        self.assertEqual(self.engine.counter["search"], 0)
+
+    def test_custom_engine_without_ordering_contract_is_never_queried(self):
+        engine = Mock(spec=["search"])
+        c = SearchClient(None, "catalog", None, index_definition=self.index, engine=engine)
+        with self.assertRaisesRegex(InvalidOrderBy, "ordering before paging"):
+            c.search("*", order_by="priority desc")
+        engine.search.assert_not_called()
+
+
+class TestReadPolicy(unittest.TestCase):
+    def test_eventhouse_suggestions_project_only_selected_analyzer_columns(self):
+        idx, _ = secured_index()
+        idx.field("title").analyzer_name = "keyword"
+        idx.fields.append(SimpleField(name="category", type="Edm.String", filterable=True))
+        idx.fields.extend(SimpleField(name=name, type="Edm.String")
+                          for name in ("fvs_t_title_archive", "fvs_t_category"))
+        source_fields = ", ".join(f.name for f in idx.fields)
+        available_analyzers = {"fvs_t_title", "fvs_t_details__summary", "fvs_t_details__notes"}
+        conn = test_sdk.FakeKusto()
+        with SearchClient(None, idx.name, None, index_definition=idx,
+                          identity_resolver=identities, engine=EventhouseEngine(conn)) as client:
+            for path, analyzer, row, output_field in (
+                ("title", "fvs_t_title", {"title": "apple"}, "title"),
+                ("details/summary", "fvs_t_details__summary",
+                 {"details": [{"summary": "apple"}]}, "details"),
+            ):
+                conn.handler = lambda *_: [[{"id": "a", **row}], [{"_ambiguous": 0}]]
+                options = dict(search_fields=[path], filter="category eq 'fruit'",
+                               user_token="a")
+                for operation, read, expected in (
+                    ("suggest", lambda: client.suggest("ap", "sg", select=["id"], **options),
+                     [{"id": "a", "@search.text": "apple"}]),
+                    ("autocomplete", lambda: client.autocomplete("ap", "sg", **options),
+                     [{"text": "apple", "query_plus_text": "apple"}]),
+                ):
+                    with self.subTest(path=path, operation=operation):
+                        self.assertEqual(read(), expected)
+                        csl = conn.queries[-1][0]
+                        source, output = csl.split("\nfvs_source | where ", 1)
+                        self.assertEqual(source.splitlines()[0],
+                                         f"let fvs_source_rows = catalog | project {source_fields}, "
+                                         f"{analyzer}, fvs_rev_at = ingestion_time();")
+                        self.assertIn("let fvs_source = fvs_current | where fvs_rev_valid", source)
+                        data = output.split(";\n", 1)[0]
+                        acl = data.index("set_intersect(todynamic(owners)")
+                        user_filter = data.index('category == "fruit"')
+                        match = data.index(f'{analyzer} has_prefix "ap"')
+                        self.assertLess(max(acl, user_filter), match)
+                        self.assertTrue(data.endswith(f" | project id = tostring(id), {output_field}"))
+                        for column in (available_analyzers - {analyzer}) | {"source_batch", "import_label"}:
+                            self.assertNotRegex(csl, rf"\b{column}\b")
+
+    def test_eventhouse_suggest_autocomplete_and_count_use_authorized_current_rows(self):
+        idx, _ = secured_index()
+        idx.fields.append(SimpleField(name="category", type="Edm.String", filterable=True))
+        idx.field("title").sortable = True
+        conn = test_sdk.FakeKusto()
+        obo = OnBehalfOf("demo-tenant", "demo-app",
+                         credential_factory=lambda token: StaticTokenCredential("user:" + token))
+        with SearchClient(None, idx.name, None, index_definition=idx, on_behalf_of=obo,
+                          identity_resolver=identities, engine=EventhouseEngine(conn)) as client:
+            auth = {"user_assertion": "a"}
+            options = dict(auth, search_fields=["title"], filter="category eq 'fruit'")
+            results = (
+                ("suggest", lambda: client.suggest("ap", "sg", order_by=["title desc"], top=2,
+                                                   select=["id"], **options),
+                 [{"id": "b", "title": "apricot"}, {"id": "a", "title": "apple"}],
+                 [{"id": "b", "@search.text": "apricot"}, {"id": "a", "@search.text": "apple"}],
+                 " | top 2 by title desc | project id = tostring(id), title"),
+                ("autocomplete", lambda: client.autocomplete("ap", "sg", **options),
+                 [{"id": "a", "title": "apple"}, {"id": "b", "title": "apricot"}],
+                 [{"text": "apple", "query_plus_text": "apple"},
+                  {"text": "apricot", "query_plus_text": "apricot"}],
+                 " | take 200 | project id = tostring(id), title"),
+                ("count", lambda: client.get_document_count(**auth), [{"Count": 2}], 2, " | count"),
+            )
+            for operation, read, rows, expected, tail in results:
+                with self.subTest(operation=operation):
+                    conn.handler = lambda *_: [rows, [{"_ambiguous": 0}]]
+                    self.assertEqual(read(), expected)
+                    csl = conn.queries[-1][0]
+                    source, separator, output = csl.partition("\nfvs_source | where ")
+                    self.assertTrue(separator, "the read must use the current source before ACL/filter")
+                    # Model a physical table with additional operational columns, not indexed fields.
+                    declared = ["id", "title", "internal", "owners", "details", "category"]
+                    physical = [*declared, "source_batch", "import_label"]
+                    self.assertEqual(source.splitlines()[0],
+                                     "let fvs_source_rows = catalog | project "
+                                     + ", ".join(declared) + ", fvs_rev_at = ingestion_time();")
+                    for column in set(physical) - set(declared):
+                        self.assertNotIn(column, csl)
+                    self.assertIn("summarize fvs_rev_rows = count() by fvs_rev_key, fvs_rev_stamp", source)
+                    self.assertIn("arg_max(fvs_rev_stamp, fvs_rev_rows)", source)
+                    self.assertIn("by fvs_rev_key;", source)
+                    self.assertIn("join kind=inner (fvs_source_revisions) on $left.fvs_rev_left "
+                                  "== $right.fvs_rev_key", source)
+                    self.assertIn("fvs_rev_latest == 1 or fvs_rev_unstamped > 0 or fvs_rev_at == fvs_rev_stamp",
+                                  source)
+                    self.assertIn("fvs_rev_rows == 1 and fvs_rev_unstamped == 0", source)
+                    self.assertIn("let fvs_source = fvs_current | where fvs_rev_valid", source)
+                    self.assertNotIn("set_intersect", source)
+                    data, meta = output.split(";\n", 1)
+                    self.assertIn("set_intersect(todynamic(owners)", data)
+                    self.assertIn(ALICE, data)
+                    self.assertTrue(data.endswith(tail), data)
+                    self.assertNotIn("internal", data)
+                    self.assertIn("print _ambiguous = toscalar(fvs_current | where not(fvs_rev_valid)", meta)
+                    self.assertIn("set_intersect(todynamic(owners)", meta)
+                    self.assertTrue(meta.endswith(" | take 1 | count)"), meta)
+                    if operation != "count":
+                        self.assertNotIn("category ==", source)
+                        self.assertIn('category == "fruit"', data)
+                        self.assertIn('category == "fruit"', meta)
+                        self.assertIn('title has_prefix "ap"', data)
+                        self.assertLess(data.index("set_intersect"), data.index("has_prefix"))
+            self.assertEqual(conn.creds, ["user:a"] * len(results))
+
+    def test_eventhouse_suggest_autocomplete_and_count_require_confirmed_revisions(self):
+        idx, _ = secured_index()
+        conn = test_sdk.FakeKusto()
+        with SearchClient(None, idx.name, None, index_definition=idx, identity_resolver=identities,
+                          engine=EventhouseEngine(conn)) as client:
+            auth = {"user_token": "a"}
+            for operation, read, rows in (
+                ("suggest", lambda: client.suggest("ap", "sg", **auth), [{"id": "a", "title": "apple"}]),
+                ("autocomplete", lambda: client.autocomplete("ap", "sg", **auth), [{"id": "a", "title": "apple"}]),
+                ("count", lambda: client.get_document_count(**auth), [{"Count": 1}]),
+            ):
+                for metadata, message in (
+                    ([], "did not confirm current document"),
+                    ([[]], "did not confirm current document"),
+                    ([[{}]], "did not confirm current document"),
+                    ([[{"_ambiguous": False}]], "did not confirm current document"),
+                    ([[{"_ambiguous": 0}, {"_ambiguous": 0}]], "did not confirm current document"),
+                    ([[{"_ambiguous": 1}]], "ambiguous current document"),
+                ):
+                    with self.subTest(operation=operation, metadata=metadata):
+                        conn.handler = lambda *_: [rows, *metadata]
+                        with self.assertRaisesRegex(HttpResponseError, message) as error:
+                            read()
+                        self.assertEqual(error.exception.status_code, 502)
+
+    def test_invalid_pinned_reranker_does_not_acquire_delegated_credentials(self):
+        factory = Mock(return_value=StaticTokenCredential("fixture"))
+        obo = OnBehalfOf("demo-tenant", "demo-app", credential_factory=factory)
+        conn = test_sdk.FakeKusto()
+        idx = test_sdk.make_index()
+        idx.semantic_configurations[0].reranker = test_sdk.RerankerOptions(kind="webApi")
+        with SearchClient(None, idx.name, None, index_definition=idx,
+                          engine=EventhouseEngine(conn), on_behalf_of=obo) as client:
+            with self.assertRaises(ClientAuthenticationError):
+                client.search("fruit", query_type="semantic")
+            with self.assertRaisesRegex(ValueError, "webApi reranker needs url"):
+                client.search("fruit", query_type="semantic", user_assertion="assertion")
+        factory.assert_not_called()
+        self.assertEqual(conn.queries, [])
+
+
+    def test_suggest_and_autocomplete_on_same_client(self):
+        idx, docs = secured_index()
+        rendezvous = Barrier(2, timeout=5)
+
+        class Engine(LocalEngine):
+            def get_index(self, *args):
+                rendezvous.wait()
+                return super().get_index(*args)
+
+        c = SearchClient(None, idx.name, engine=Engine(idx, docs),
+                         identity_resolver=identities)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            suggest = pool.submit(c.suggest, "a", "sg", user_token="a")
+            complete = pool.submit(c.autocomplete, "a", "sg", user_token="b")
+            self.assertEqual(suggest.result(), [{"id": "a", "@search.text": "apricot"}])
+            self.assertEqual(complete.result(), [{"text": "avocado", "query_plus_text": "avocado"}])
+
+    def test_projection_and_derived_text_follow_schema(self):
+        idx, docs = secured_index()
+        c = SearchClient(None, idx.name, engine=LocalEngine(idx, docs),
+                         identity_resolver=identities, reranker=overlap_reranker)
+        auth = {"user_token": "a"}
+        self.assertEqual(c.get_document("a", **auth),
+                         {"id": "a", "title": "apricot", "details": [{"summary": "pear"}]})
+        self.assertEqual(c.get_document("a", ["details"], **auth), {"details": [{"summary": "pear"}]})
+        self.assertEqual(c.suggest("pe", "sg", select=["details"], **auth),
+                         [{"@search.text": "pear", "details": [{"summary": "pear"}]}])
+        self.assertEqual(c.autocomplete("app", "sg", **auth), [])
+        row = next(iter(c.search("pear", select=["id"], highlight_fields="details/summary", **auth)))
+        self.assertIn("<em>pear</em>", row["@search.highlights"]["details/summary"][0])
+        self.assertEqual(c.get_document_count(**auth), 1)
+        for read in (
+            lambda: c.get_document("a", ["details/notes"], **auth),
+            lambda: c.suggest("a", "sg", select=["owners"], **auth),
+            lambda: c.autocomplete("a", "sg", search_fields=["internal"], **auth),
+            lambda: c.search("pear", highlight_fields="details/notes", **auth),
+            lambda: c.search("*", facets=["internal"], **auth),
+            lambda: c.search("pear", query_type="semantic", semantic_configuration_name="ineligible",
+                             query_caption="extractive", **auth),
+        ):
+            with self.assertRaisesRegex(ValueError, "retrievable"):
+                read()
+
+    def test_delegated_identity_covers_count_lookup_and_page_fetch(self):
+        obo = OnBehalfOf("demo-tenant", "demo-app", credential_factory=lambda a: StaticTokenCredential("user:" + a))
+        fixture = test_sdk.TestEventhouseEngine()
+        c, conn = fixture.make(rows=fixture.rows(25), obo=obo)
+        for read in (lambda: c.search("*"), lambda: c.get_document("d0"), c.get_document_count,
+                     lambda: c.suggest("a", "sg"), lambda: c.autocomplete("a", "sg")):
+            with self.assertRaises(ClientAuthenticationError):
+                read()
+        self.assertEqual(conn.creds, [])
+        auth = {"user_assertion": "a"}
+        pager = c.search("*", top=25, select=["title"], **auth)
+        self.assertEqual([len(list(p)) for p in pager.by_page()], [10, 10, 5])
+        self.assertIsNone(pager.continuation_token)
+        self.assertEqual(c.get_document("d0", ["title"], **auth), {"title": "td0"})
+        self.assertEqual(c.get_document_count(**auth), 0)
+        self.assertGreaterEqual(conn.creds.count("user:a"), 6)
+        self.assertEqual(set(conn.creds), {"user:a"})
+
+    def test_broker_denial_does_not_touch_eventhouse(self):
+        def deny(_):
+            raise ClientAuthenticationError("not authorized")
+
+        obo = OnBehalfOf("demo-tenant", "demo-app", credential_factory=deny)
+        c, conn = test_sdk.TestEventhouseEngine().make(obo=obo)
+        with self.assertRaises(ClientAuthenticationError):
+            c.get_document_count(user_assertion="a")
+        self.assertEqual(conn.creds, [])
+
+
+class TestSchemaAndSnapshot(unittest.TestCase):
+    @staticmethod
+    def _analyzer_schema(ambiguity):
+        idx, _ = secured_index()
+        if ambiguity == "declared":
+            idx.field("title").analyzer_name = "keyword"
+            idx.fields.append(SimpleField(name="fvs_t_title", type="Edm.String"))
+        else:
+            idx.fields.append(SearchableField(name="details__summary", analyzer_name="keyword"))
+        return idx
+
+    def test_eventhouse_registration_rejects_ambiguous_analyzer_columns_before_mutations(self):
+        conn = test_sdk.FakeKusto()
+        with SearchIndexClient("memory://", None, _connection=conn) as client:
+            for save in (client.create_index, client.create_or_update_index):
+                for ambiguity, message in (("declared", "overlaps an SDK-managed"),
+                                           ("generated", "multiple searchable fields")):
+                    with self.subTest(method=save.__name__, ambiguity=ambiguity):
+                        with self.assertRaisesRegex(ValueError, message):
+                            save(self._analyzer_schema(ambiguity))
+        self.assertEqual(conn.cmds, [])
+        self.assertEqual(conn.queries, [])
+
+    def test_eventhouse_read_binding_rejects_pinned_and_registered_analyzer_conflicts(self):
+        for ambiguity in ("declared", "generated"):
+            idx = self._analyzer_schema(ambiguity)
+            conn = test_sdk.FakeKusto()
+            engine = EventhouseEngine(conn)
+            with self.subTest(ambiguity=ambiguity, binding="pinned"):
+                with self.assertRaisesRegex(ValueError, "analyzer column"):
+                    with SearchClient(None, idx.name, None, index_definition=idx,
+                                      engine=engine) as client:
+                        client.get_document_count()
+                self.assertEqual(conn.queries, [])
+            conn.registry.append(dict(kind="index", name=idx.name, definition=idx.to_json(),
+                                      deleted=False, etag="existing"))
+            with self.subTest(ambiguity=ambiguity, binding="registry"):
+                with SearchClient(None, idx.name, engine=engine) as client:
+                    with self.assertRaisesRegex(ValueError, "analyzer column"):
+                        client.get_document_count()
+                self.assertEqual(len(conn.queries), 1)
+                self.assertIn("FvsRegistry", conn.queries[0][0])
+
+    def test_eventhouse_sample_builder_rejects_conflicting_schema_without_client_binding(self):
+        idx = self._analyzer_schema("declared")
+        match = Mock(fields=[])
+        with self.assertRaisesRegex(ValueError, "overlaps an SDK-managed"):
+            sample_query(idx, match, None, ["id"], 1)
+        match.kql.assert_not_called()
+
+
+    def test_local_search_and_lookup_copy_only_selected_columns(self):
+        idx, docs = secured_index()
+        c = SearchClient(None, idx.name, engine=LocalEngine(idx, docs),
+                         identity_resolver=identities)
+        auth = {"user_token": "a"}
+
+        from copy import deepcopy
+        from fabric_search._engines import engine as _engine
+        with patch.object(_engine, "deepcopy", wraps=deepcopy) as copy:
+            self.assertEqual(c.get_document("a", ["id"], **auth), {"id": "a"})
+            self.assertEqual([row["id"] for row in c.search("*", select=["id"], **auth)], ["a"])
+        self.assertEqual([call.args[0] for call in copy.call_args_list], [{"id": "a"}, {"id": "a"}])
+
+    def test_local_nested_inputs_and_outputs_do_not_alias_stored_rows(self):
+        idx, docs = secured_index()
+        engine = LocalEngine(idx, docs)
+        c = SearchClient(None, idx.name, engine=engine, identity_resolver=identities)
+        auth = {"user_token": "a"}
+        docs[0]["details"][0]["summary"] = "changed after construction"
+        self.assertEqual(c.get_document("a", ["details"], **auth), {"details": [{"summary": "pear"}]})
+
+        changed = [{"summary": "apple"}]
+        c.merge_documents([{"id": "a", "details": changed}])
+        changed[0]["summary"] = "changed after merge"
+        row = next(iter(c.search("*", select=["details"], **auth)))
+        self.assertEqual(row["details"], [{"summary": "apple"}])
+        row["details"][0]["summary"] = "changed in a response"
+        inspected = engine.docs
+        inspected["a"]["details"][0]["summary"] = "changed in diagnostics"
+        self.assertEqual(c.get_document("a", ["details"], **auth), {"details": [{"summary": "apple"}]})
+
+    def test_encrypted_reads_release_row_lock_before_unwrap(self):
+        try:
+            import cryptography  # noqa: F401
+        except ImportError:
+            self.skipTest("needs cryptography")
+
+        class Wrapper:
+            def __init__(self):
+                self.entered, self.release = Event(), Event()
+                self.wait = False
+
+            def wrap(self, dek):
+                return {"value": dek.hex()}
+
+            def unwrap(self, key):
+                if self.wait:
+                    self.entered.set()
+                    if not self.release.wait(5):
+                        raise RuntimeError("unwrap timed out waiting for the concurrent delete")
+                return bytes.fromhex(key["value"])
+
+        for method in ("search", "lookup"):
+            with self.subTest(method=method):
+                idx, docs = secured_index()
+                idx.field("title").facetable = True
+                idx.fields.append(SimpleField(name="note", type="Edm.String"))
+                idx.encryption_key = EncryptionKey(
+                    key_name="archive", vault_url="https://vault1.vault.azure.net")
+                docs[0]["note"] = "sample"
+                wrapper = Wrapper()
+                c = SearchClient(None, idx.name, engine=LocalEngine(idx, docs, key_wrapper=wrapper),
+                                 identity_resolver=identities)
+                auth = {"user_token": "a"}
+
+                def read():
+                    if method == "lookup":
+                        return c.get_document("a", ["note"], **auth)
+                    rows = c.search("*", select=["note"], facets=["title"], include_total_count=True, **auth)
+                    return [r["note"] for r in rows], rows.get_count(), rows.get_facets()["title"]
+
+                wrapper.wait = True
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    reader = pool.submit(read)
+                    try:
+                        self.assertTrue(wrapper.entered.wait(5), "read did not reach the key wrapper")
+                        writer = pool.submit(c.delete_documents, [{"id": "a"}])
+                        self.assertTrue(writer.result(timeout=2)[0].succeeded)
+                    finally:
+                        wrapper.release.set()
+                    result = reader.result(timeout=5)
+                if method == "search":
+                    self.assertEqual(result, (["sample"], 1, [{"value": "apricot", "count": 1}]))
+                else:
+                    self.assertEqual(result, {"note": "sample"})
+                self.assertEqual(c.get_document_count(**auth), 0)
+
+    def test_invalid_permission_metadata_is_rejected_on_create_and_load(self):
+        idx, _ = secured_index()
+        endpoint = "https://cluster.kusto.fabric.microsoft.com"
+        for invalid in ("nested", "kind", "type", "nonfilterable"):
+            with self.subTest(invalid=invalid):
+                definition = idx.to_json()
+                acl = definition["fields"][3]
+                if invalid == "nested":
+                    definition["fields"][4]["fields"].append(definition["fields"].pop(3))
+                elif invalid == "kind":
+                    acl["permission_filter"] = "unsupported"
+                elif invalid == "type":
+                    acl["type"] = "Edm.String"
+                else:
+                    acl["filterable"] = False
+                conn = test_sdk.FakeKusto()
+                admin = SearchIndexClient(endpoint, None, _connection=conn)
+                with self.assertRaises(ValueError):
+                    admin.create_index(_Model.from_dict(definition))
+                self.assertEqual(conn.cmds, [])
+                conn.registry.append({"kind": "index", "name": idx.name, "definition": definition,
+                                      "etag": "1", "deleted": False})
+                with self.assertRaises(ValueError):
+                    admin.get_index(idx.name)
+                with self.assertRaises(ValueError):
+                    EventhouseEngine(conn).get_index(idx.name)
+        c = SearchClient(None, idx.name, engine=LocalEngine(idx))
+        c.upload_documents([{"id": "private", "owners": [ALICE]}, {"id": "public", "owners": ["all"]}])
+        self.assertEqual([r["id"] for r in c.search("*")], ["public"])
+
+    def test_local_pages_counts_and_facets_use_one_authorized_snapshot(self):
+        idx, docs = secured_index()
+        idx.field("title").facetable = True
+        docs.append({"id": "c", "title": "apple", "owners": [ALICE]})
+        c = SearchClient(None, idx.name, engine=LocalEngine(idx, docs),
+                         identity_resolver=identities, page_size=1)
+        auth = {"user_token": "a"}
+        result = c.search("*", top=5, include_total_count=True, facets=["title"], **auth)
+        pages = result.by_page()
+        self.assertEqual([row["id"] for row in next(pages)], ["a"])
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(c.merge_documents, [{"id": "c", "title": "blueberry", "owners": [BOB]}]).result(timeout=5)
+        self.assertEqual([(row["id"], row["title"]) for page in pages for row in page], [("c", "apple")])
+        self.assertEqual(result.get_count(), 2)
+        self.assertEqual({item["value"] for item in result.get_facets()["title"]}, {"apple", "apricot"})
+        self.assertEqual(c.get_document_count(**auth), 1)
+        with self.assertRaises(ResourceNotFoundError):
+            c.get_document("c", **auth)
+
+    def test_local_count_is_consistent_with_overlapping_write(self):
+        idx, docs = secured_index()
+        engine = LocalEngine(idx, docs)
+        c = SearchClient(None, idx.name, engine=engine, identity_resolver=identities)
+        entered, release = Event(), Event()
+        from fabric_search._query import odata as _odata
+        real_matches = _odata.matches
+
+        def pause_check(*args):
+            if not entered.is_set():
+                entered.set()
+                if not release.wait(5):
+                    raise RuntimeError("timed out waiting for the concurrent write")
+            return real_matches(*args)
+
+        with patch.object(_odata, "matches", side_effect=pause_check), ThreadPoolExecutor(max_workers=2) as pool:
+            count = pool.submit(c.get_document_count, user_token="a")
+            try:
+                self.assertTrue(entered.wait(5))
+                write = pool.submit(c.merge_documents, [{"id": "b", "owners": [ALICE]}])
+                self.assertTrue(write.result(timeout=5)[0].succeeded)
+            finally:
+                release.set()
+            self.assertEqual(count.result(timeout=5), 1)
+        self.assertEqual(c.get_document_count(user_token="a"), 2)
+
+
+class TestVectorizerDestinations(unittest.TestCase):
+    def test_delegated_search_embeds_with_the_operator_credential_only(self):
+        for kind, origin, audience in (("web", "https://emb.example.com", "api://embedding"),
+                                       ("aml", "https://ml.example.com", "https://ml.azure.com")):
+            with self.subTest(kind=kind):
+                idx = test_sdk.make_index(semantic=False)
+                if kind == "web":
+                    model = WebApiVectorizer(url=origin + "/embed", resource_id=audience)
+                else:
+                    model = AzureMLVectorizer(url=origin + "/embed")
+                idx.vector_profiles[0].vectorizer = model
+                conn = test_sdk.FakeKusto(lambda csl, params: [[
+                    {"id": "a", "title": "apricot", "rank": 1, "score": 1.0, "_present": True}],
+                    [{"_ambiguous": 0}]] if "fvs_ranked" in csl else None)
+                conn.registry.append({"kind": "index", "name": idx.name, "definition": idx.to_json(),
+                                      "etag": "1", "deleted": False})
+                operator_scopes, delegated_scopes, backend_scopes, sent = [], [], [], []
+                conn.cred = wrap(CallableTokenCredential(lambda s: backend_scopes.append(s) or "backend-stub"))
+                obo = OnBehalfOf("demo-tenant", "demo-app", credential_factory=lambda _: CallableTokenCredential(
+                    lambda s: delegated_scopes.append(s) or "delegated-stub"))
+                operator = CallableTokenCredential(lambda s: operator_scopes.append(s) or "operator-stub")
+
+                def transport(method, url, headers, body):
+                    sent.append((url, headers.get("Authorization")))
+                    vec = [1.0] * test_sdk.DIM
+                    result = ({"embeddings": [vec]} if kind == "aml" else
+                              {"values": [{"data": {"vector": vec}}]})
+                    return Response(200, {}, json.dumps(result).encode())
+
+                def search(cred, approved):
+                    with SearchClient(None, idx.name, cred, engine=EventhouseEngine(conn),
+                                      on_behalf_of=obo, transport=transport,
+                                      allowed_vectorizer_destinations=approved) as c:
+                        return list(c.search(select=["title"], user_assertion="assertion",
+                                             vector_queries=[test_sdk.VectorQuery(
+                                                 text="fruit", fields="contentVector")]))
+
+                for cred, approved in ((None, {origin: audience}), (operator, {})):
+                    with self.assertRaises((ValueError, ClientAuthenticationError)):
+                        search(cred, approved)
+                self.assertEqual(sent, [])
+                self.assertEqual([r["title"] for r in search(operator, {origin: audience})], ["apricot"])
+                self.assertEqual(sent, [(origin + "/embed", "Bearer operator-stub")])
+                self.assertEqual(operator_scopes, [audience + "/.default"])
+                self.assertEqual(set(delegated_scopes), {KUSTO_SCOPE})
+                self.assertEqual(backend_scopes, [])
+
+    def test_profile_never_permits_unapproved_vectorizer_or_requests_credentials(self):
+        idx = test_sdk.make_index(semantic=False)
+        idx.vector_profiles[0].vectorizer = WebApiVectorizer(url="https://emb.example.com/embed", resource_id="api://embedding")
+        token = Mock()
+        send = Mock()
+        request = {"vector_queries": [test_sdk.VectorQuery(text="fruit")]}
+        eng = LocalEngine(idx)
+        with SearchClient(None, idx.name, CallableTokenCredential(token),
+                          engine=eng, transport=send) as client:
+            with self.assertRaisesRegex(ValueError, "origin and audience must be approved"):
+                list(client.search(**request))
+            self.assertEqual(eng.counter.get("search", 0), 0)
+        token.assert_not_called()
+        send.assert_not_called()
+
+    def test_web_and_aml_require_exact_approved_origin_and_audience(self):
+        scopes, calls = [], []
+
+        def send(method, url, headers, body):
+            calls.append((url, json.loads(body)))
+            if url == "https://ml.example.com/score":
+                return Response(200, {}, b'{"embeddings":[[0.5,1.0]]}')
+            return Response(200, {}, b'{"values":[{"data":{"vector":[0.5,1.0]}}]}')
+
+        http = HttpPipeline(transport=send)
+        cred = wrap(CallableTokenCredential(lambda scope: scopes.append(scope) or "fixture"))
+        web = WebApiVectorizer(url="https://emb.example.com/embed", resource_id="api://embedding")
+        aml = AzureMLVectorizer(url="https://ml.example.com/score")
+        for model in (web, aml):
+            with self.assertRaisesRegex(ValueError, "approved"):
+                QueryVectorizer(http, cred).embed("fruit", model)
+            with self.assertRaisesRegex(ValueError, "approved"):
+                QueryVectorizer(http, cred).embed_image(model, url="https://images.example.com/sample.png")
+        with self.assertRaises(ValueError):
+            QueryVectorizer(http, cred, allowed_destinations={"https://*.example.com": "api://embedding"})
+        wrong = QueryVectorizer(http, cred, allowed_destinations={"https://emb.example.com": "api://other"})
+        with self.assertRaisesRegex(ValueError, "approved"):
+            wrong.embed("fruit", web)
+        self.assertEqual((scopes, calls), ([], []))
+        approved = QueryVectorizer(http, cred, allowed_destinations={
+            "https://emb.example.com": "api://embedding", "https://ml.example.com": "https://ml.azure.com",
+        })
+        self.assertEqual(approved.embed("fruit", web), [0.5, 1.0])
+        self.assertEqual(approved.embed_image(aml, url="https://images.example.com/sample.png"), [0.5, 1.0])
+        self.assertEqual(scopes, ["api://embedding/.default", "https://ml.azure.com/.default"])
+        self.assertEqual([url for url, _ in calls], ["https://emb.example.com/embed", "https://ml.example.com/score"])
+
+    def test_unauthenticated_web_requires_explicit_no_token_binding(self):
+        calls = []
+
+        def send(method, url, headers, body):
+            calls.append(headers)
+            return Response(200, {}, b'{"values":[{"data":{"vector":[1.0,0.5]}}]}')
+
+        http = HttpPipeline(transport=send)
+        web = WebApiVectorizer(url="https://emb.example.com/embed")
+        approved = QueryVectorizer(http, None, allowed_destinations={"https://emb.example.com": None})
+        self.assertEqual(approved.embed("fruit", web), [1.0, 0.5])
+        self.assertNotIn("Authorization", calls[0])
+        web.http_headers = {"Authorization": "Bearer fixture"}
+        with self.assertRaises(ValueError):
+            approved.embed("fruit", web)
+        self.assertEqual(len(calls), 1)
+
+
+class TestEventhouseCompletion(unittest.TestCase):
+    def setUp(self):
+        policy = patch.dict(_destinations._KUSTO_TRUSTED, {KUSTO_HOST: False}, clear=True)
+        policy.start()
+        self.addCleanup(policy.stop)
+
+    def test_complete_and_partial_status_contract(self):
+        ok = ["2026-12-21", 4, "Info", 0, "Completed"]
+        partial = ["2026-12-21", 2, "Error", 1, "Incomplete"]
+        responses = iter([
+            kusto_response(["Count"], [[3]], [ok]),
+            kusto_response(["Count"], [[1]], [ok, partial]),
+            kusto_response(["Count"], [[1]], include_status=False),
+            kusto_response(["Count"], [[1]], [["2026-12-21", None, "Info", 0, "Unknown"]]),
+        ])
+        opts = []
+
+        def send(method, url, headers, body):
+            opts.append(json.loads(json.loads(body)["properties"])["Options"])
+            return next(responses)
+
+        conn = KustoConnection("https://cluster.kusto.fabric.microsoft.com", "docs",
+                               wrap(StaticTokenCredential("fixture")), HttpPipeline(transport=send))
+        self.assertEqual(conn.query("Catalog | count", options={"deferpartialqueryfailures": False}), [[{"Count": 3}]])
+        for _ in range(3):
+            with self.assertRaises(EventhouseQueryError):
+                conn.query("Catalog | count")
+        self.assertTrue(all(o["deferpartialqueryfailures"] is True for o in opts))
+
+    def test_partial_registry_response_produces_no_count(self):
+        idx, _ = secured_index()
+        calls = []
+
+        def send(method, url, headers, body):
+            calls.append(url)
+            return kusto_response(["name", "definition", "etag"], [[idx.name, idx.to_json(), "1"]],
+                                  [["2026-12-21", 2, "Error", 1, "Incomplete"]])
+
+        conn = KustoConnection("https://cluster.kusto.fabric.microsoft.com", "docs",
+                               wrap(StaticTokenCredential("fixture")), HttpPipeline(transport=send))
+        with SearchClient(None, idx.name, engine=EventhouseEngine(conn)) as client:
+            with self.assertRaises(EventhouseQueryError):
+                client.get_document_count()
+        self.assertEqual(len(calls), 1)
+
+
+class TestOutboundDestinations(unittest.TestCase):
+    def setUp(self):
+        policy = patch.dict(_destinations._KUSTO_TRUSTED, clear=True)
+        policy.start()
+        self.addCleanup(policy.stop)
+
+
+    def test_kusto_approval_and_generic_audience_are_separate_operator_decisions(self):
+        scopes, calls = [], []
+        cred = CallableTokenCredential(lambda scope: scopes.append(scope) or "fixture")
+
+        def send(method, url, headers, body):
+            calls.append((method, url))
+            return kusto_response(["Count"], [[7]])
+
+        kwargs = dict(database="db", transport=send)
+        clients = (
+            lambda uri: SearchClient(uri, "docs", cred, **kwargs),
+            lambda uri: SearchIndexClient(uri, cred, **kwargs),
+            lambda uri: KnowledgeBaseClient(uri, "kb", cred, **kwargs),
+        )
+        for make in clients:
+            with self.assertRaisesRegex(ValueError, "explicitly approved"):
+                make(KUSTO)
+        trust_kusto_hosts(KUSTO_HOST)
+        with SearchIndexClient(KUSTO, cred, **kwargs) as admin:
+            self.assertEqual(admin.get_search_client("docs")._rt.engine.conn.scope, KUSTO + "/.default")
+        ix = SearchIndexClient(KUSTO, cred, **kwargs)
+        self.addCleanup(ix.close)
+        with self.assertRaisesRegex(ValueError, "explicitly approved"):
+            ix._source_connection("https://another.kusto.fabric.microsoft.com", "source")
+        with self.assertRaisesRegex(ValueError, "not enabled"):
+            SearchClient(KUSTO, "docs", cred, audience=KUSTO_SCOPE, **kwargs)
+        self.assertEqual((scopes, calls), ([], []))
+        self.assertEqual(ix._source_connection(KUSTO, "source").query("Catalog | count"), [[{"Count": 7}]])
+        self.assertEqual(scopes, [KUSTO + "/.default"])
+
+        trust_kusto_hosts(KUSTO_HOST, allow_generic_audience=True)
+        direct = SearchClient(KUSTO, "docs", cred, audience=KUSTO_SCOPE, **kwargs)
+        self.addCleanup(direct.close)
+        self.assertEqual(direct._rt.engine.conn.query("Catalog | count"), [[{"Count": 7}]])
+        self.assertEqual(scopes, [KUSTO + "/.default", KUSTO_SCOPE])
+        self.assertEqual(calls, [("POST", KUSTO + "/v1/rest/query")] * 2)
+        with self.assertRaisesRegex(ValueError, "database="):
+            SearchClient("https://endpoint.example.com", "docs", cred, transport=send, audience=KUSTO_SCOPE)
+        sovereign = "fixture.kusto.usgovcloudapi.net"
+        with self.assertRaisesRegex(ValueError, "cluster-scoped"):
+            trust_kusto_hosts(sovereign, allow_generic_audience=True)
+
+    def test_native_connectors_approve_destinations_before_token_use(self):
+        def refuse(method, url, headers, body):
+            self.fail("a disallowed destination must not reach the transport")
+
+        http = HttpPipeline(transport=refuse)
+        cred = wrap(StaticTokenCredential("fixture"))
+        trust_kusto_hosts(KUSTO_HOST)
+        cluster = KUSTO
+        self.assertEqual(KustoConnection(cluster, "db", cred, http).scope, cluster + "/.default")
+        for url, scope in (("https://cluster.example.com", None), (cluster + ":8443", None),
+                           (cluster + "/path", None), (cluster + "?", None), (cluster + "#", None),
+                           (cluster, "https://different.kusto.fabric.microsoft.com")):
+            with self.assertRaises(ValueError):
+                KustoConnection(url, "db", cred, http, audience=scope)
+        ds = DataSource(kind="azureBlob", endpoint="https://files.example.com", path="docs")
+        with self.assertRaises(ValueError):
+            list(Reader(ds, http, cred).read())
+        with self.assertRaises(ValueError):
+            KeyVaultKeyWrapper(http, cred, EncryptionKey(
+                key_name="archive", vault_url="https://keys.example.com"))
+
+    def test_settings_from_the_environment_do_not_approve_a_host(self):
+        trust_kusto_hosts(KUSTO_HOST)
+        cred = CallableTokenCredential(lambda _: self.fail("unexpected token request"))
+        env = {"FVS_DATABASE": "db", "FVS_EVENTHOUSE": "https://unapproved.kusto.fabric.microsoft.com"}
+        with patch.dict(os.environ, env), self.assertRaisesRegex(ValueError, "explicitly approved"):
+            SearchIndexClient.from_environment(cred)
+        with patch.dict(os.environ, dict(env, FVS_EVENTHOUSE=KUSTO)), SearchIndexClient.from_environment(cred) as client:
+            self.assertEqual(client._conn.scope, KUSTO + "/.default")
+
+    def test_storage_uses_platform_destination_and_fixed_audience(self):
+        from fabric_search.identity import CallableTokenCredential
+        scopes, calls = [], []
+
+        def transport(method, url, headers, body):
+            calls.append((method, url))
+            return Response(200, {}, b"<EnumerationResults><Blobs /></EnumerationResults>")
+
+        ds = DataSource(kind="azureBlob", endpoint="https://account.blob.core.windows.net", path="docs")
+        cred = wrap(CallableTokenCredential(lambda s: scopes.append(s) or "fixture"))
+        list(Reader(ds, HttpPipeline(transport=transport), cred).read())
+        self.assertEqual(scopes, ["https://storage.azure.com/.default"])
+        self.assertEqual(calls, [("GET", "https://account.blob.core.windows.net/docs?restype=container&comp=list&prefix=")])
+
+    def test_custom_skill_origin_and_audience_contract(self):
+        calls = []
+
+        def transport(method, url, headers, body):
+            calls.append((method, url))
+            return Response(200, {}, json.dumps({"values": [{"recordId": "0", "data": {"label": "fruit"}}]}).encode())
+
+        url = "https://skill.example.com/classify"
+        skill = WebApiSkill(url=url, inputs=["word"], outputs=["label"], resource_id="api://classify")
+        http = HttpPipeline(transport=transport)
+        cred = wrap(StaticTokenCredential("fixture"))
+        with self.assertRaises(ValueError):
+            SkillRunner(http, cred, [skill])
+        with self.assertRaises(ValueError):
+            SkillRunner(http, cred, [skill], allowed_destinations={"https://skill.example.com": "api://other"})
+        runner = SkillRunner(http, cred, [skill], allowed_destinations={"https://skill.example.com": "api://classify"})
+        self.assertEqual(runner.run([{"word": "pear"}])[0][0], [{"word": "pear", "label": "fruit"}])
+        self.assertEqual(calls, [("POST", url)])
+
+    def test_ordinary_redirect_is_not_followed(self):
+        calls = []
+
+        def transport(method, url, headers, body):
+            calls.append(url)
+            return Response(307, {"location": "https://different.example.com/search"}, b"")
+
+        http = HttpPipeline(transport=transport)
+        url = "https://service.example.com/search"
+        with self.assertRaises(HttpResponseError) as err:
+            http.send("POST", url, {"Authorization": "Bearer fixture"}, json_body={"query": "fruit"})
+        self.assertEqual(err.exception.status_code, 307)
+        self.assertEqual(calls, [url])
+
+    def test_lakehouse_table_reader(self):
+        ds = DataSource(kind="lakehouseTable", workspace="ws", lakehouse="lake", table="docs")
+        with patch.dict(sys.modules, {"deltalake": None}), self.assertRaisesRegex(ImportError, "delta_reader"):
+            list(Reader(ds, None, None).read())
+        seen = []
+        read = Reader(ds, None, None, delta_reader=lambda *args: seen.append(args) or [{"id": "a"}])
+        self.assertEqual(list(read.read()), [{"id": "a"}])
+        self.assertEqual(seen, [("ws", "lake", "docs")])
+
+    def test_eventhouse_does_not_request_result_caching(self):
+        calls = []
+
+        def transport(method, url, headers, body):
+            calls.append(json.loads(json.loads(body)["properties"])["Options"])
+            return kusto_response(["id"], [], additional=[(["_ambiguous"], [[0]])])
+
+        idx, _ = secured_index()
+        http = HttpPipeline(transport=transport)
+        trust_kusto_hosts(KUSTO_HOST)
+        conn = KustoConnection("https://cluster.kusto.fabric.microsoft.com", "db",
+                               wrap(StaticTokenCredential("fixture")), http)
+        c = SearchClient(conn.uri, idx.name, None, index_definition=idx,
+                         engine=EventhouseEngine(conn),
+                         identity_resolver=identities)
+        list(c.search("*", user_token="a"))
+        self.assertEqual(calls, [{"servertimeout": "00:01:00", "deferpartialqueryfailures": True}])
+
+
+class TestRevocation(unittest.TestCase):
+    def test_decrypt_rechecks_wrapper_and_cross_instance_retirement(self):
+        try:
+            import cryptography  # noqa: F401
+        except ImportError:
+            self.skipTest("needs cryptography")
+
+        class Wrapper:
+            permitted = True
+
+            def wrap(self, dek):
+                return {"value": dek.hex()}
+
+            def unwrap(self, key):
+                if not self.permitted:
+                    raise ClientAuthenticationError("wrapper denied this key")
+                return bytes.fromhex(key["value"])
+
+        key = EncryptionKey(key_name="archive", vault_url="https://vault1.vault.azure.net")
+        index = SearchIndex(name="docs", fields=[
+            SimpleField(name="id", key=True, type="Edm.String"),
+            SimpleField(name="note", type="Edm.String"),
+        ], encryption_key=key)
+        active, keys = {}, {}
+        wrapper = Wrapper()
+
+        def cipher():
+            return FieldCipher(index, wrapper, lambda: active.get("record"), lambda w: active.update(record=w),
+                               load_keys=lambda: dict(keys),
+                               save_key=lambda i, w: keys.pop(i) if w is None else keys.update({i: w}))
+
+        reader, admin = cipher(), cipher()
+        encrypted = admin.encrypt_doc({"id": "a", "note": "sample"})
+        self.assertEqual(reader.decrypt_doc(encrypted)["note"], "sample")
+        wrapper.permitted = False
+        with self.assertRaises(ClientAuthenticationError):
+            reader.decrypt_doc(encrypted)
+        wrapper.permitted = True
+        admin.add_data_key()
+        self.assertEqual(reader.decrypt_doc(encrypted)["note"], "sample")
+        admin.retire_data_keys()
+        with self.assertRaises(DataKeyMissing):
+            reader.decrypt_doc(encrypted)

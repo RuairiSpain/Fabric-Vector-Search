@@ -1,4 +1,4 @@
-"""LakehouseStore on a real local Spark session with Delta tables.
+"""SparkLakehouseStore on a real local Spark session with Delta tables.
 
     pip install "pyspark==4.0.1" "delta-spark==4.0.0" numpy "pandas<3" pyarrow pytest      # needs Java 17 or 21
     python -m pytest tests_spark
@@ -19,9 +19,9 @@ sys.path.insert(0, SRC)
 os.environ["PYTHONPATH"] = os.pathsep.join(p for p in (SRC, os.environ.get("PYTHONPATH")) if p)   # for the workers
 os.environ.setdefault("PYSPARK_PYTHON", sys.executable)
 
-from fabric_vecindex import IndexConfig  # noqa: E402
-from fabric_vecindex.manager import VectorIndexManager  # noqa: E402
-from fabric_vecindex.stores.lakehouse import LakehouseStore  # noqa: E402
+from fabric_search._indexing import IndexConfig  # noqa: E402
+from fabric_search._indexing.manager import VectorIndexManager  # noqa: E402
+from fabric_search._indexing.stores.spark_lakehouse import SparkLakehouseStore  # noqa: E402
 
 DIM = 16
 CENTRES = np.random.default_rng(0).standard_normal((20, DIM))
@@ -32,10 +32,11 @@ def spark(tmp_path_factory):
     from delta import configure_spark_with_delta_pip
     from pyspark.sql import SparkSession
     home = tmp_path_factory.mktemp("spark")
-    b = (SparkSession.builder.master("local[4]").appName("fabric_vecindex")
+    b = (SparkSession.builder.master("local[4]").appName("fabric-search")
          .config("spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension")
          .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog")
          .config("spark.sql.shuffle.partitions", "4").config("spark.ui.enabled", "false")
+         .config("spark.databricks.delta.snapshotPartitions", "2")
          .config("spark.sql.warehouse.dir", str(home / "warehouse"))
          .config("spark.driver.extraJavaOptions", f"-Dderby.system.home={home}"))
     jars = os.environ.get("FVI_DELTA_JARS")
@@ -64,7 +65,7 @@ def build(spark, table, n=600, change_mode="cdf"):
     spark.sql(f"CREATE TABLE {table} (id string, embedding array<float>{', ts bigint' if ts else ''}) USING delta "
               "TBLPROPERTIES (delta.enableChangeDataFeed = true)")
     write(spark, table, [(f"d{i}", vec(i)) for i in range(n)], ts=ts)
-    store = LakehouseStore(spark, table, change_mode=change_mode, change_column="ts" if ts else None)
+    store = SparkLakehouseStore(spark, table, change_mode=change_mode, change_column="ts" if ts else None)
     mgr = VectorIndexManager(store, IndexConfig(nlist=8, nprobe=8, backend="builtin_emeans", validation_queries=20),
                              verbose=False)
     mgr.full_index(force=True)
@@ -114,7 +115,7 @@ def test_malformed_vector_does_not_stop_a_build(spark):
     spark.sql("CREATE TABLE malformed (id string, embedding array<float>) USING delta "
               "TBLPROPERTIES (delta.enableChangeDataFeed = true)")
     write(spark, "malformed", [(f"d{i}", vec(i)) for i in range(600)] + [("short", [1.0]), ("zero", [0.0] * DIM)])
-    mgr = VectorIndexManager(LakehouseStore(spark, "malformed"), IndexConfig(nlist=8, backend="builtin_emeans",
+    mgr = VectorIndexManager(SparkLakehouseStore(spark, "malformed"), IndexConfig(nlist=8, backend="builtin_emeans",
                                                                             validation_queries=20), verbose=False)
     mgr.full_index(force=True)
     assert index_ids(mgr) == {f"d{i}" for i in range(600)}
@@ -144,3 +145,80 @@ def test_lease_is_renewed_while_a_job_runs(spark):
     write(spark, "leased", [("late", vec(1, 9))])
     assert mgr.incremental_index() == 1
     assert st.read_state().rows_added_since_build == 1
+
+
+# ------------------------------------------------------------------------------------------ search
+def search_client(spark, table, change_mode="cdf"):
+    """200 rows; the text of row i holds a word per property, so expected results are easy to compute."""
+    from fabric_search._engines.spark import SparkEngine
+    from fabric_search._search_client import SearchClient
+    from fabric_search.indexes.models import SearchableField, SearchIndex, SimpleField, VectorField
+    spark.sql(f"CREATE TABLE {table} (id string, body string, n int, tags array<string>, at timestamp, "
+              "embedding array<float>) USING delta TBLPROPERTIES (delta.enableChangeDataFeed = true)")
+    add_docs(spark, table, range(200))
+    store = SparkLakehouseStore(spark, table, change_mode=change_mode, change_column="n" if change_mode == "column" else None)
+    mgr = VectorIndexManager(store, IndexConfig(nlist=8, nprobe=8, backend="builtin_emeans", validation_queries=20),
+                             verbose=False)
+    mgr.full_index(force=True)
+    index = SearchIndex(name="docs", fields=[
+        SimpleField(name="id", type="Edm.String", key=True, filterable=True),
+        SearchableField(name="body", analyzer_name="en.lucene"),
+        SimpleField(name="n", type="Edm.Int32", filterable=True, sortable=True),
+        SimpleField(name="tags", type="Collection(Edm.String)", filterable=True),
+        SimpleField(name="at", type="Edm.DateTimeOffset", filterable=True, sortable=True),
+        VectorField(name="embedding", dimensions=DIM)])
+    engine = SparkEngine(store, index)
+    engine.keyword.build()
+    return SearchClient("https://unused.kusto.fabric.microsoft.com", "docs", None, engine=engine), engine, mgr
+
+
+def doc(i):
+    import datetime as dt
+    body = f"item{i} {'running shoes' if i % 10 == 0 else 'shoes for running' if i % 10 == 1 else 'walking boots'}"
+    return (f"d{i}", body, i, ["even" if i % 2 == 0 else "odd"], dt.datetime(2026, 1, 1) + dt.timedelta(hours=i), vec(i))
+
+
+def add_docs(spark, table, ids):
+    spark.createDataFrame([doc(i) for i in ids], spark.table(table).schema).write.format("delta").mode("append").saveAsTable(table)
+
+
+def test_search_agrees_with_the_local_engine(spark):
+    from fabric_search._engines.engine import LocalEngine
+    from fabric_search._search_client import SearchClient
+    from fabric_search.models import VectorQuery
+    client, engine, _ = search_client(spark, "searched")
+    rows = [dict(zip(("id", "body", "n", "tags", "at", "embedding"), doc(i))) for i in range(200)]
+    local = SearchClient("https://unused.kusto.fabric.microsoft.com", "docs", None,
+                         engine=LocalEngine(engine.index, rows, nlist=8, nprobe=8))
+    v = [VectorQuery(vector=vec(12), k_nearest_neighbors=10, fields="embedding")]
+    for text, kw in [("runs", {}), ("walks boot", {"search_mode": "all"}), ('"running shoes"', {"include_total_count": True}),
+                     ("shoes -item20", {"search_mode": "all", "include_total_count": True}), ("item7", {"vector_queries": v}),
+                     (None, {"vector_queries": v}), (None, {"vector_queries": v, "filter": "tags/any(t: t eq 'odd') and n lt 150"}),
+                     (None, {"vector_queries": v, "filter": "n lt 100", "vector_filter_mode": "strictPostFilter"}),
+                     ("boots", {"order_by": ["n desc"], "filter": "at lt 2026-01-04T00:00:00Z"}),
+                     (None, {"order_by": ["at desc"], "include_total_count": True, "skip": 5})]:
+        got, want = (c.search(text, top=12, select=["id", "n"], **kw) for c in (client, local))
+        a, b = list(got), list(want)
+        assert [d["id"] for d in a] == [d["id"] for d in b] and a, (text, kw)
+        assert np.allclose([d["@search.score"] for d in a], [d["@search.score"] for d in b], atol=1e-4), (text, kw)
+        assert got.get_count() == want.get_count(), (text, kw)
+    assert client.get_document("d3")["n"] == 3 and client.get_document_count() == 200
+
+
+@pytest.mark.parametrize("mode", ["cdf", "column", "antijoin"])
+def test_keyword_index_refresh(spark, mode):
+    client, engine, mgr = search_client(spark, f"refreshed_{mode}", mode)
+    add_docs(spark, f"refreshed_{mode}", [500])
+    spark.sql(f"DELETE FROM refreshed_{mode} WHERE id = 'd3'")
+    assert engine.keyword.refresh()["action"] == "refresh"
+    assert [d["id"] for d in client.search("item500")] == ["d500"]
+    assert not list(client.search("item3"))
+    engine.keyword.analysis = "other"                          # as after a change of analyzer
+    assert engine.keyword.refresh()["action"] == "build"
+
+
+def test_load_in_memory(spark):
+    mgr = build(spark, "in_memory")
+    scores, ids = mgr.store.load_in_memory().search(np.array(vec(5)), 3)
+    want = mgr.search(np.array(vec(5)), 3)
+    assert ids[0].tolist() == want["id"].tolist() and np.allclose(scores[0], want["score"], atol=1e-5)

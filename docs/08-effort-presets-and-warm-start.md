@@ -41,7 +41,7 @@ stored with the index. The per-query `effort` argument scales that stored value 
 A preset only fills settings you leave unset. An explicit value always wins:
 
 ```python
-from fabric_vecindex import IndexConfig
+from fabric_search.indexing import IndexConfig
 
 cfg = IndexConfig(build_effort="fast", search_effort="accurate")
 cfg = IndexConfig(build_effort="fast", nepochs=4)      # fast, but 4 passes

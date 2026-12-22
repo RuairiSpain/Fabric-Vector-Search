@@ -1,5 +1,9 @@
 # Remediation status
 
+Record of a security review of version 0.x. The findings that remain as limits in 1.0 are described in the
+[feature matrix](docs/search/12-feature-matrix.md#not-available) and in
+[Identity and security](docs/search/06-identity-and-security.md). The HTTP server named below no longer exists.
+
 This is an offline-verified source revision, not a deployable release. “Fixed” below means the
 source and local contracts changed; it does not imply live-service verification.
 

@@ -1,75 +1,74 @@
-# fabric_vecindex: e-means vector index for Microsoft Fabric Eventhouse and Lakehouse
+# fabric-search
 
-A **drop-in approximate nearest-neighbour (ANN) index** for embeddings you already store in a
-Fabric **Eventhouse** (KQL database) or **Lakehouse** (Delta tables). It is built for
-**semantic similarity search with cosine similarity**.
+Vector, keyword and hybrid search for Microsoft Fabric. Your documents and their index stay in an Eventhouse (or a
+Lakehouse) in your own workspace, and a Python client searches them. There is no search service to run.
 
-> Status: solution accelerator, version 0.2.1 (pre-release). It is not a built-in Fabric feature.
-> Run `notebooks/05_validation.ipynb` on your own data before relying on it in production.
+> Version 1.0.0b1, beta. It is not a Microsoft product. The tests use a simulated Eventhouse, real Spark with Delta
+> tables, and in-memory data; **it has not been run against live Fabric items yet**. Test it on your own workspace first.
 
-## Why
+```python
+from azure.identity import DefaultAzureCredential
+from fabric_search import SearchClient
+from fabric_search.identity import trust_kusto_hosts
 
-| Engine | What you get by default | What this adds |
+trust_kusto_hosts("xxxx.kusto.fabric.microsoft.com")
+client = SearchClient("https://xxxx.kusto.fabric.microsoft.com", "support_articles_search",
+                      DefaultAzureCredential(), database="VectorsDB")
+for doc in client.search("how do I reset my password", filter="category eq 'account'", top=5):
+    print(doc["@search.reranker_score"], doc["headline"])
+```
+
+## What it does
+
+- **Search:** vector, keyword (BM25) and hybrid search, OData filters, facets, highlights, suggestions, Lucene syntax,
+  analyzers and synonyms.
+- **Relevance:** reranking with an in-process model, an ONNX cross-encoder or a chat model; scoring profiles, captions
+  and answers.
+- **Ingestion:** builds an index from a Lakehouse table, an Eventhouse table or files. It extracts, splits and embeds the
+  text, runs your own Python skills, and embeds only what changed.
+- **Knowledge bases:** plans searches for an agent and returns passages or a cited answer.
+- **Permissions:** results limited to what a user may read, with the identity of a Foundry agent or of its user.
+- **Vector index:** trained with e-means, kept up to date and retrained when your thresholds say so. An Eventhouse has no
+  vector index of its own and otherwise compares every row.
+
+## Start
+
+1. Build the wheel: `python -m pip wheel --no-deps -w dist .` There is no published release yet.
+2. Follow [Getting started](docs/search/01-getting-started.md).
+
+| Package | Import | |
 |---|---|---|
-| Eventhouse | Vector16 storage; `series_cosine_similarity` scores **every row** on every query | An IVF index: each query scores only the rows in the `nprobe` nearest clusters |
-| Lakehouse | `array<float>` columns, **no vector index** | The same index as sidecar Delta tables, plus a millisecond in-memory search mode |
+| `fabric-search` | `fabric_search` | the clients need only the standard library, and `azure-identity` for credentials |
+| | `fabric_search.indexes` | create, build and secure indexes |
+| | `fabric_search.knowledgebases` | knowledge bases |
+| | `fabric_search.aio` | the same clients with async methods |
+| | `fabric_search.indexing` | train vector indexes; needs NumPy, and Spark or delta-rs |
+| `fabric-search-native` | – | optional Rust kernels, used automatically |
 
-The clusters are trained with **e-means** (Meta FAIR, Nov 2026; shipped in FAISS 1.16). It is a
-mini-batch, exponential-moving-average replacement for k-means. The authors report Lloyd-quality
-clusters in roughly a tenth of the passes, which makes **frequent rebuilds cheap**. That is what
-lets this accelerator re-index automatically when the data drifts.
+## Guides
 
-## What's in the box
+- **[Search guides](docs/search/README.md):** indexes, queries, relevance, knowledge bases,
+  [identity and security](docs/search/06-identity-and-security.md),
+  [Foundry agents](docs/search/07-foundry-hosted-agent.md), [private network](docs/search/08-private-network.md),
+  [feature matrix](docs/search/12-feature-matrix.md) and [migration from 0.x](docs/search/13-migration.md)
+- **Vector index:** [when to use it](docs/01-when-to-use.md), [architecture](docs/02-architecture.md), quick starts for an
+  [Eventhouse](docs/03-quickstart-eventhouse.md) and a [Lakehouse](docs/04-quickstart-lakehouse.md),
+  [retraining thresholds](docs/05-reindex-policy-and-thresholds.md), [validation](docs/06-validation.md),
+  [operations and cost](docs/07-operations-security-cost.md), [effort presets](docs/08-effort-presets-and-warm-start.md)
+- **[Rust kernels](native/README.md)** and the Lakehouse store without Spark
+- **Examples:** [samples](samples) and [notebooks](notebooks)
 
-```
-src/fabric_vecindex/        Python package (build a wheel with pip, see below)
-  config.py                 IndexConfig (build/search) and ReindexPolicy (admin thresholds)
-  vectors.py                validation and L2 normalisation for cosine
-  trainer.py                e-means: FAISS NumpyEmeans if installed, built-in NumPy e-means otherwise
-  ivf.py                    reference IVF search, recall@k, nprobe auto-tuning
-  health.py                 drift, growth, recall, balance and age metrics, and the re-index decision
-  manager.py                VectorIndexManager: full_index / incremental_index / maintain / search
-  validation.py             offline and live validation suites
-  kql.py                    Eventhouse objects and search functions (rendered KQL)
-  stores/eventhouse.py      Eventhouse adapter (Kusto Spark connector + azure-kusto-data)
-  stores/lakehouse.py       Lakehouse adapter (Delta, MERGE, Change Data Feed, Z-order)
-notebooks/                  01 full index, 02 partial index, 03 search, 04 maintenance, 05 validation
-kql/                        rendered Eventhouse objects and search examples for review
-docs/                       plan, decision guide, architecture, quickstarts, thresholds, validation, operations
-tests/                      unit tests (python -m unittest discover tests)
-tests_spark/                Lakehouse store on real local Spark + Delta (python -m pytest tests_spark)
-```
+## Repository
 
-## Five-minute start
-
-1. Build the wheel in a clone of this repository: `python -m pip wheel --no-deps -w dist .`
-   There is no published release yet. Upload `dist/fabric_vecindex-0.2.1-py3-none-any.whl` to a
-   Fabric **Environment**, together with `faiss-cpu>=1.16` (optional but faster) and `azure-kusto-data` (Eventhouse only). Then
-   attach the Environment to the notebooks.
-2. Import the five notebooks into your workspace and set the parameters cell: `STORE`,
-   `SOURCE_TABLE`, `ID_COLUMN`, `VECTOR_COLUMN`, and the Eventhouse URI and database if you use one.
-3. Run **01_full_index**, then **05_validation**. Every check should show PASS.
-4. Schedule **02_incremental_index** (for example every 15 minutes) and
-   **04_maintenance_auto_reindex** (for example daily).
-5. Search from a notebook (`mgr.search(vec, k=10)`) or, in an Eventhouse, directly in KQL with
-   `Docs_VecSearch(q, 10)`.
-
-Your source table is **never altered**. Everything lives in sidecar objects named after it, and
-`Drop` removes them cleanly.
-
-## Read next
-
-* [docs/01-when-to-use.md](docs/01-when-to-use.md): when to use this, and when to use Fabric defaults, DiskANN or Azure AI Search instead
-* [docs/02-architecture.md](docs/02-architecture.md): how indexing, partial indexing, versioning and search work
-* [docs/03-quickstart-eventhouse.md](docs/03-quickstart-eventhouse.md) and [docs/04-quickstart-lakehouse.md](docs/04-quickstart-lakehouse.md)
-* [docs/05-reindex-policy-and-thresholds.md](docs/05-reindex-policy-and-thresholds.md): admin thresholds for automatic re-indexing
-* [docs/06-validation.md](docs/06-validation.md) and [docs/07-operations-security-cost.md](docs/07-operations-security-cost.md)
-* [docs/09-rust-native-lakehouse-plan.md](docs/09-rust-native-lakehouse-plan.md): plan for a Rust native Lakehouse engine with bfloat16 / int8 / binary vectors and Matryoshka truncation
-* [experiments/search-preview](experiments/search-preview/README.md): **alpha** Python search SDK and notebook client. The supported default covers simple text, raw vectors, hybrid search, checked filters and paging where the backend supports them. For implemented experimental workflows, set `export FABRIC_VECSEARCH_ENABLE_PREVIEW=1` before client or reference-server creation. To revert, `unset FABRIC_VECSEARCH_ENABLE_PREVIEW` and recreate the client or restart the app. This never relaxes authorization or backend safety restrictions. See the [SDK feature matrix](experiments/search-preview/docs/12-sdk-feature-matrix.md).
-* [experiments/performance](experiments/performance/README.md): **experimental** Rust kernels + Spark-free Lakehouse store (delta-rs, DuckDB), compressed vectors, Python notebooks and GitHub CI/CD
-* [docs/08-effort-presets-and-warm-start.md](docs/08-effort-presets-and-warm-start.md): `build_effort` / `search_effort` presets (like AI Search efConstruction / efSearch) and warm-start re-index
-* [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md): the plan to take this to general availability
+| Path | |
+|---|---|
+| `src/fabric_search` | the package |
+| `native` | the Rust kernels |
+| `notebooks` | vector index notebooks for Spark; `notebooks/python` without Spark; `notebooks/search` for search |
+| `tests`, `tests_spark` | `python -m pytest tests`, and `python -m pytest tests_spark` with Spark and Delta |
+| `tools`, `kql`, `benchmarks` | generators, the KQL of a vector index for review, benchmarks |
 
 ## Licence and attribution
-MIT. e-means: Bessa et al., *e-means: outperforming k-means (in one-tenth the epochs)*,
-arXiv:2611.09501, 2026; code in `facebookresearch/faiss`, `contrib/e_means` (MIT).
+
+MIT. e-means: Bessa et al., *e-means: outperforming k-means (in one-tenth the epochs)*, arXiv:2611.09501, 2026; code in
+`facebookresearch/faiss`, `contrib/e_means` (MIT).

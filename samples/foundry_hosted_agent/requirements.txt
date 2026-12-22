@@ -1,0 +1,3 @@
+azure-ai-agentserver-responses>=2.5
+azure-identity>=1.17
+./fabric_search-1.0.0b1-py3-none-any.whl

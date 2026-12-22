@@ -1,9 +1,8 @@
 # Plan: Rust native engine for the Lakehouse indexer
 
-Status: **first drop implemented** in [`experiments/performance`](../experiments/performance/README.md) (revised
-Phase 1 below: Rust kernels + delta-rs/DuckDB from Python, sorted write, codecs, truncation). The Rust code is
-compiled and parity-tested by CI, not yet run on Fabric. It extends `fabric_vecindex` 0.1.x; nothing here changes
-the Eventhouse path.
+Status: **design record.** The first phase is part of the package: `DeltaLakehouseStore` with the optional Rust kernels of
+[`native`](../native/README.md). It has not run on Fabric yet. The rest of this page is the original plan; module names
+in it are those of the time.
 
 ## 1. Summary
 
@@ -69,8 +68,8 @@ Bucket by cluster_id (in-memory spill to local disk if needed)
 |---|---|
 | `fvx-core` (Rust library) | Kernels: normalise, truncate, encode/decode, distance (f32, bf16, i8, binary), fused assign, e-means trainer (mini-batch EMA, scaling-law recipe, revival, warm start) |
 | `fvx-io` | Delta read (full, by version, Change Data Feed), Arrow conversion, sorted Delta write, IVF file writer/reader |
-| `fvx-py` (PyO3) | Python module `fabric_vecindex._native`: `train`, `assign_table`, `build_index`, `IvfSearcher` |
-| `fabric_vecindex` (existing) | Orchestration, policy, state, notebooks. New backend `native`; falls back to Python if the wheel is missing |
+| `fvx-py` (PyO3) | Python module `fabric_search_native`: `train`, `assign_table`, `build_index`, `IvfSearcher` |
+| `fabric_search.indexing` (existing) | Orchestration, policy, state, notebooks. New backend `native`; falls back to Python if the wheel is missing |
 
 Key libraries: `arrow`, `parquet`, `deltalake` (delta-rs), `object_store` (Azure), `rayon`,
 `half` (f16/bf16), `gemm` or `faer` (matrix multiply), `pyo3` + `numpy` (Python bindings),
@@ -196,7 +195,7 @@ the native searcher is for low-latency or high-volume search from a notebook or 
 
 ## 7. Integration with the existing package
 
-* `IndexConfig.backend = "native"`; `auto` picks native when `fabric_vecindex._native` imports.
+* `IndexConfig.backend = "native"`; `auto` picks native when `fabric_search_native` imports.
 * New `IndexConfig` fields from section 5; validated in `__post_init__` (for example, binary
   requires `rescore`, truncation requires `model_supports_mrl=True` or `force_truncate`).
 * `LakehouseStore.assign_and_write` calls `build_index` on the native path; the Spark path stays
@@ -245,7 +244,7 @@ handling is a bottleneck. The implemented drop covers revised Phase 1 plus the c
 | Revised phase | Scope | Status |
 |---|---|---|
 | 1. Kernels + Python I/O | Rust kernels (normalise, truncate, fused assign, cluster sums, codecs, scoring); `FastLakehouseStore` (DuckDB + delta-rs); sorted single-commit write; `accelerate()`; codecs + rescoring + truncation; Python notebooks 00-05; CI/CD | **implemented**, awaiting first CI run and Fabric benchmarks |
-| 2. Fabric validation | Phase 0 checks on a real Lakehouse (auth, deletion vectors, CDF, sizes) + benchmarks in experiments/performance/docs/07 | next |
+| 2. Fabric validation | Phase 0 checks on a real Lakehouse (auth, deletion vectors, CDF, sizes) + benchmarks in [native/07](native/07-benchmarking-and-acceptance.md) | next |
 | 3. Pure-Rust I/O, IVF file | `fvx-io` with delta-rs / object_store crates; memory-mappable IVF in Files/ | only if Phase 2 shows the need |
 | 4. Spark scale-out | `mapInArrow` with the same kernels for 50M+ rows | as before |
 | 5. Hardening | as before | as before |
