@@ -25,7 +25,6 @@ lakehouse = ["numpy>=1.24", "pandas>=1.5", "deltalake>=1.0", "duckdb>=1.1", "pya
 crypto = ["cryptography>=42"]
 pdf = ["pypdf>=4"]
 rerank = ["onnxruntime>=1.17", "tokenizers>=0.15", "numpy>=1.24"]
-rerank-local = ["sentence-transformers>=3.0"]
 dev = ["pytest>=8", "nbformat>=5", "maturin>=1.7,<2.0"]
 
 [tool.setuptools.packages.find]
