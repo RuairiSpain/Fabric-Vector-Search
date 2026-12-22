@@ -2,13 +2,15 @@
 import copy
 import json
 import os
+import re
 import tempfile
 import unittest
 import warnings
+import zlib
 from unittest.mock import patch
 
 from fake_eventhouse import FakeEventhouse
-from test_sdk import DIM, hashing_vectorizer
+from test_sdk import DIM
 from fabric_search import SearchClient, _destinations, _setup, identity
 from fabric_search._engines.engine import LocalEngine
 from fabric_search._setup import (ALIAS_KEYS, DEFAULT_OPTIONS, ENV_OPTIONS, check_environment, env_options, env_prefix,
@@ -36,6 +38,14 @@ def rows(n=12, long=False):
     return out
 
 
+def word_vector(text, _vectorizer=None):
+    """Texts that share words get similar vectors, the same ones in every process."""
+    vector = [1e-3] * DIM
+    for word in re.findall(r"[a-z]{4,}", text.lower()):
+        vector[zlib.crc32(word.encode()) % DIM] += 1
+    return vector
+
+
 class SetupCase(unittest.TestCase):
     """A clean environment and a database with the table "Support Articles"."""
 
@@ -58,7 +68,7 @@ class SetupCase(unittest.TestCase):
 
         def embedder(texts, _skill):
             self.embeds += texts
-            return [hashing_vectorizer(t) for t in texts]
+            return [word_vector(t) for t in texts]
         self.client = SearchIndexClient(EH, None, _connection=self.conn, embedder=embedder)
 
     def file(self, name, content):
@@ -77,7 +87,7 @@ class SetupCase(unittest.TestCase):
 
     def search_client(self, index):
         docs = [{k: v for k, v in r.items() if not k.startswith("fvs_")} for r in self.conn.tables[index.name]["rows"]]
-        return SearchClient(None, index.name, engine=LocalEngine(index, docs), vectorizer=hashing_vectorizer)
+        return SearchClient(None, index.name, engine=LocalEngine(index, docs), vectorizer=word_vector)
 
 
 class TestOptions(unittest.TestCase):
@@ -147,8 +157,7 @@ class TestIndexFromTable(SetupCase):
             self.client.build_index(index.name)
             hits = list(self.search_client(index).search("invoices paid by card", select=["Article_ID", "category"]))
             self.assertEqual(len(hits), 4, mode)
-            if mode != "vector":                                    # the test embedder only hashes words
-                self.assertEqual(hits[0]["category"], "billing", mode)
+            self.assertEqual({h["category"] for h in hits}, {"billing"}, mode)
 
     def test_second_index_must_have_its_own_name(self):
         index = self.create({"chunking": {"enabled": False}})
