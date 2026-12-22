@@ -47,7 +47,4 @@ Then tag `v1.0.0b1`: CI publishes a GitHub pre-release with the wheels.
 
 ## Small clean-ups
 
-- `docs/IMPLEMENTATION_PLAN.md`, `docs/09-rust-native-lakehouse-plan.md` and `REMEDIATION.md` are records of 0.x. Decide
-  whether to keep them.
-- No code uses the extra `rerank-local` in `pyproject.toml`. Remove it.
 - `LICENSE` still names "fabric_vecindex contributors". The owner decides on the wording.
