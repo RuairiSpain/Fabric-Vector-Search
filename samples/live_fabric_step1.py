@@ -8,7 +8,6 @@ both in place. No credentials or secrets belong in this file.
 from __future__ import annotations
 
 import threading
-import time
 import uuid
 
 
@@ -29,6 +28,8 @@ INITIAL_ROWS = [
     ("unchanged", "The silver meadow stores the archive folio."),
 ]
 UPDATED_TEXT = "After rebuild, the amber beacon marks the intake ledger."
+OLD_SNAPSHOT = dict(INITIAL_ROWS)
+NEW_SNAPSHOT = {**{key: text for key, text in INITIAL_ROWS if key != "deleted"}, "changing": UPDATED_TEXT}
 
 
 def _require_configuration() -> None:
@@ -82,6 +83,27 @@ def _assert_search(client, query: str, expected_ids: set[str], absent_ids: set[s
             f"Search {query!r} returned document IDs {sorted(ids)} (count={count}); "
             f"expected at least {sorted(expected_ids)} and none of {sorted(absent_ids)}."
         )
+
+
+def _sample_rebuild_search(indexes, search, index_name):
+    """Return the snapshot name only when the build claim brackets the search."""
+    if not indexes.get_index_status(index_name)["build_running"]:
+        return None
+
+    results = search.search(
+        "*", mode="keyword", semantic=False, top=10, select=["id", "text"], include_total_count=True
+    )
+    rows = list(results)
+    count = results.get_count()
+    snapshot = {row["id"]: row["text"] for row in rows}
+    if len(snapshot) != len(rows) or (count, snapshot) not in (
+        (len(OLD_SNAPSHOT), OLD_SNAPSHOT), (len(NEW_SNAPSHOT), NEW_SNAPSHOT)
+    ):
+        raise AssertionError(f"Search returned a mixed or incomplete snapshot: count={count}, rows={rows!r}")
+
+    if not indexes.get_index_status(index_name)["build_running"]:
+        return None
+    return "old" if snapshot == OLD_SNAPSHOT else "new"
 
 
 def run(spark):
@@ -172,7 +194,6 @@ def run(spark):
                         or changed_rows.get("changing") != UPDATED_TEXT):
                     raise AssertionError("The source-table update and delete did not produce the expected three rows.")
 
-                rebuild_active = threading.Event()
                 stop_monitor = threading.Event()
                 monitor_ready = threading.Event()
                 observations = []
@@ -181,14 +202,10 @@ def run(spark):
                 def observe_searches():
                     monitor_ready.set()
                     while not stop_monitor.is_set():
-                        started_during_rebuild = rebuild_active.is_set()
                         try:
-                            count, ids = _search_ids(search, "violet kestrel")
-                            observations.append((started_during_rebuild, count, ids))
-                            if count not in (3, 4) or "stable" not in ids:
-                                monitor_errors.append(
-                                    f"unexpected in-flight search result count={count}, IDs={sorted(ids)}"
-                                )
+                            snapshot = _sample_rebuild_search(indexes, search, index.name)
+                            if snapshot is not None:
+                                observations.append(snapshot)
                         except Exception as exc:  # noqa: BLE001 - report the live search failure explicitly
                             monitor_errors.append(f"{type(exc).__name__}: {exc}")
                         if stop_monitor.wait(SEARCH_POLL_SECONDS):
@@ -201,11 +218,9 @@ def run(spark):
                     monitor.join()
                     raise RuntimeError("The in-flight search monitor did not start.")
 
-                rebuild_active.set()
                 try:
                     second = indexes.build_index(index.name, train="never")
                 finally:
-                    rebuild_active.clear()
                     stop_monitor.set()
                     monitor.join(timeout=120)
                     if monitor.is_alive():
@@ -231,13 +246,12 @@ def run(spark):
             finally:
                 search.close()
 
-            in_flight = [item for item in observations if item[0]]
-            if any(count == 4 for _, count, _ in in_flight):
+            if "old" in observations:
                 print("Search during rebuild: PASS (observed the previous four-document index before the swap).")
             else:
                 print(
                     "Search during rebuild: INCONCLUSIVE (no in-flight search observed the previous index "
-                    f"state; completed in-flight observations: {len(in_flight)})."
+                    f"state; completed in-flight observations: {len(observations)})."
                 )
 
             print(
@@ -253,8 +267,8 @@ def run(spark):
                 "final_document_count": second.document_count,
                 "embeddings_created_on_rebuild": second.embeddings_created,
                 "embeddings_reused_on_rebuild": second.embeddings_reused,
-                "in_flight_search_observations": len(in_flight),
-                "in_flight_previous_index_observed": any(count == 4 for _, count, _ in in_flight),
+                "in_flight_search_observations": len(observations),
+                "in_flight_previous_index_observed": "old" in observations,
             }
     finally:
         print(
