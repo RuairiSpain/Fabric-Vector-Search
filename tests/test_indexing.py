@@ -306,7 +306,6 @@ class TestWarmStart(unittest.TestCase):
 
 # --------------------------------------------------------------------------- review fixes
 from fabric_search._indexing.stores.base import ChangeFeedUnavailable, IndexBusyError, StaleStateError
-from fabric_search._indexing.ivf import recall_at_k
 
 
 class LeaseStore(MemoryStore):
@@ -644,7 +643,7 @@ class TestRound3(unittest.TestCase):
         from types import SimpleNamespace
         spark = SimpleNamespace(table=lambda _: Frame([{"id": k, "cluster_id": 0, "embedding": v}
                                                         for k, v in sidecar.items()]))
-        st = lh.LakehouseStore(spark, "Docs")
+        st = lh.SparkLakehouseStore(spark, "Docs")
         st._cached_source_version = lambda: 2
         st.load_centroids = lambda _: np.array([[1., 0.]])
         st._latest_changes = lambda *_: changes
@@ -671,7 +670,7 @@ class TestRound3(unittest.TestCase):
 
     def test_lakehouse_publication_must_be_accepted_by_conditional_writer(self):
         from fabric_search._indexing.stores import spark_lakehouse as lh
-        st = lh.LakehouseStore(None, "Docs")
+        st = lh.SparkLakehouseStore(None, "Docs")
         previous = make_state(np.ones((10, 2)), np.ones((2, 2)))
         candidate = IndexState.from_json(previous.to_json())
         candidate.index_version += 1
@@ -687,11 +686,11 @@ class TestRound3(unittest.TestCase):
         self.assertEqual(candidate.status, "building")
 
     def test_lakehouse_tail_unpersists_after_catchup(self):
-        from fabric_search._indexing.stores.spark_lakehouse import LakehouseStore
+        from fabric_search._indexing.stores.spark_lakehouse import SparkLakehouseStore
         from types import SimpleNamespace
         sql = ModuleType("pyspark.sql")
         sql.functions = object()
-        st = LakehouseStore(None, "Docs")
+        st = SparkLakehouseStore(None, "Docs")
         st._cached_source_version = lambda: 2
         unpersisted = []
         cached = SimpleNamespace(unpersist=lambda: unpersisted.append(True))
@@ -703,13 +702,13 @@ class TestRound3(unittest.TestCase):
         self.assertEqual(unpersisted, [True])
 
     def test_lakehouse_candidates_keep_delete_only_anti_join(self):
-        from fabric_search._indexing.stores.spark_lakehouse import LakehouseStore
+        from fabric_search._indexing.stores.spark_lakehouse import SparkLakehouseStore
         from types import SimpleNamespace
         from unittest.mock import MagicMock, Mock
 
         sql = ModuleType("pyspark.sql")
         sql.functions = Mock()
-        st = LakehouseStore(Mock(), "Docs")
+        st = SparkLakehouseStore(Mock(), "Docs")
         st.load_centroids = lambda _: np.array([[1., 0.]])
         idx, filtered, tail, changed = (MagicMock() for _ in range(4))
         st.spark.table.return_value.where.return_value = idx

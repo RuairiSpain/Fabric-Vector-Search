@@ -1,7 +1,7 @@
 """Generates the Fabric *Python* notebooks in ../notebooks (nbformat 4 JSON, importable into Fabric).
 
 They do the same jobs as the root notebooks (01-05) but run in a Python notebook (no Spark) with
-FastLakehouseStore (delta-rs + DuckDB + Rust kernels). 00 is new: install + environment check.
+DeltaLakehouseStore (delta-rs + DuckDB + Rust kernels). 00 is new: install + environment check.
 Re-run after editing:  python tools/build_notebooks.py
 """
 import json
@@ -93,7 +93,7 @@ MIN_HOURS_BETWEEN_REINDEX = 12
 
 SETUP = code('''
 import fabric_search._native as native
-from fabric_search._native import FastLakehouseStore, PerfConfig, tables_uri
+from fabric_search._native import DeltaLakehouseStore, PerfConfig, tables_uri
 from fabric_search._indexing import IndexConfig, ReindexPolicy
 from fabric_search._indexing.manager import VectorIndexManager
 
@@ -101,7 +101,7 @@ print(native.backend_info())                       # backend 'rust' expected; 'n
 native.accelerate()                                # Rust kernels inside training / tuning / health checks
 perf = PerfConfig(vector_codec=VECTOR_CODEC, keep_original=KEEP_ORIGINAL, oversampling=OVERSAMPLING,
                   truncate_dimension=TRUNCATE_DIMENSION, threads=THREADS)
-store = FastLakehouseStore(tables_uri(WORKSPACE_ID, LAKEHOUSE_ID, SCHEMA), SOURCE_TABLE, ID_COLUMN, VECTOR_COLUMN,
+store = DeltaLakehouseStore(tables_uri(WORKSPACE_ID, LAKEHOUSE_ID, SCHEMA), SOURCE_TABLE, ID_COLUMN, VECTOR_COLUMN,
                            metric=METRIC, change_mode=CHANGE_MODE, change_column=CHANGE_COLUMN, perf=perf,
                            writer_coordinator=WRITER_COORDINATOR)
 cfg = IndexConfig(metric=METRIC, build_effort=BUILD_EFFORT, search_effort=SEARCH_EFFORT, warm_start=WARM_START)

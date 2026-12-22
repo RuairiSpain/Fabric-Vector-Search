@@ -23,6 +23,7 @@ from typing import Optional
 
 import numpy as np
 
+from .._native.kernels import assign, cluster_sums
 from .vectors import l2_normalize
 
 
@@ -37,55 +38,6 @@ class TrainResult:
     recipe: dict = field(default_factory=dict)
 
 
-# --------------------------------------------------------------------------- assignment
-
-def _cluster_sums(labels: np.ndarray, x: np.ndarray, k: int) -> np.ndarray:
-    """Per-cluster sums of rows of x (float64). Sort + reduceat, much faster than unbuffered scatter-add."""
-    out = np.zeros((k, x.shape[1]), dtype="float64")
-    if len(labels) == 0:
-        return out
-    order = np.argsort(labels, kind="stable")
-    sl = labels[order]
-    starts = np.flatnonzero(np.r_[True, sl[1:] != sl[:-1]])
-    out[sl[starts]] = np.add.reduceat(x[order].astype("float64", copy=False), starts, axis=0)
-    return out
-
-def assign(x: np.ndarray, centroids: np.ndarray, metric: str = "cosine",
-           chunk: int = 65536, topn: int = 1):
-    """Nearest-centroid assignment.
-
-    Returns (scores, labels). For cosine (unit vectors) scores are similarities,
-    higher is closer. For euclidean scores are squared distances, lower is closer.
-    With topn > 1 returns the topn nearest lists per row (used for nprobe search).
-    """
-    x = np.asarray(x, dtype="float32")
-    c = np.asarray(centroids, dtype="float32")
-    n = len(x)
-    out_s = np.empty((n, topn), dtype="float32")
-    out_l = np.empty((n, topn), dtype="int64")
-    c_sq = (c * c).sum(1)
-    for i in range(0, n, chunk):
-        xb = x[i:i + chunk]
-        ip = xb @ c.T
-        if metric == "cosine":
-            score = ip                      # higher is better
-            order_key = -score
-        else:
-            score = (xb * xb).sum(1, keepdims=True) + c_sq[None, :] - 2 * ip
-            np.maximum(score, 0, out=score)
-            order_key = score
-        if topn == 1:
-            idx = np.argmin(order_key, axis=1)[:, None]
-        else:
-            kk = min(topn, c.shape[0])
-            part = np.argpartition(order_key, kk - 1, axis=1)[:, :kk]
-            sub = np.take_along_axis(order_key, part, axis=1)
-            idx = np.take_along_axis(part, np.argsort(sub, axis=1), axis=1)
-        out_l[i:i + chunk, :idx.shape[1]] = idx
-        out_s[i:i + chunk, :idx.shape[1]] = np.take_along_axis(score, idx, axis=1)
-    if topn == 1:
-        return out_s[:, 0], out_l[:, 0]
-    return out_s, out_l
 
 
 def quantization_mse(x: np.ndarray, centroids: np.ndarray, metric: str = "cosine") -> float:
@@ -166,7 +118,7 @@ def _train_numpy_lloyd(x, k, metric, niter, seed):
     labels = None
     for _ in range(niter):
         _, labels = assign(x, c, m)
-        sums = _cluster_sums(labels, x, k)
+        sums = cluster_sums(labels, x, k)
         cnt = np.bincount(labels, minlength=k)
         pop = cnt > 0
         c[pop] = (sums[pop] / cnt[pop, None]).astype("float32")
@@ -233,7 +185,7 @@ def _train_builtin_emeans(x, k, metric, nepochs, seed, unused_threshold=0.1, rev
             _, lab = assign(xb, c, "cosine" if spherical else "euclidean")
             if final_pass:
                 last_labels[idx] = lab
-            bs = _cluster_sums(lab, xb, k)
+            bs = cluster_sums(lab, xb, k)
             bc = np.bincount(lab, minlength=k).astype("float64")
             cos_t = 0.5 * (1 + math.cos(math.pi * step / max(total_steps, 1)))
             alpha = alpha0 * (0.1 + 0.9 * cos_t)
@@ -266,7 +218,7 @@ def _train_builtin_emeans(x, k, metric, nepochs, seed, unused_threshold=0.1, rev
     # closing: exact mean of the points the final pass assigned (paper / FAISS behaviour)
     seen = last_labels >= 0
     if seen.any():
-        cs = _cluster_sums(last_labels[seen], x[seen], k)
+        cs = cluster_sums(last_labels[seen], x[seen], k)
         cnt = np.bincount(last_labels[seen], minlength=k)
         populated = cnt > 0
         c[populated] = (cs[populated] / cnt[populated, None]).astype("float32")

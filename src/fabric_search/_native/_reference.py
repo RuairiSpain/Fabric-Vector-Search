@@ -1,8 +1,8 @@
 """NumPy reference implementations of every fvx-core kernel.
 
 These are the specification: the Rust code must produce the same results (within
-float tolerance) and the parity tests in tests/test_perf.py check it. They are also the
-fallback when the compiled module is not installed, so everything in fabric_search._native works
+float tolerance) and the parity tests in tests/test_native.py check it. They are also the
+fallback when the compiled module is not installed, so everything works
 (slower) on a machine without the wheel.
 """
 from __future__ import annotations

@@ -1,4 +1,4 @@
-"""Public kernel API. Each call uses the Rust module when installed, else NumPy.
+"""Numeric kernels. Each call uses the Rust module when installed, else NumPy.
 
 Inputs are made C-contiguous with the right dtype here, so the Rust side can read them
 in place (zero copy). Arrow data from DuckDB / Polars / delta-rs arrives as one flat
@@ -44,8 +44,11 @@ def truncate(x: np.ndarray, dim: int, renormalize: bool = True) -> np.ndarray:
     return ref.truncate(x, dim, renormalize)
 
 
-def assign(x: np.ndarray, centroids: np.ndarray, metric: str = "cosine", chunk: int = 65536, topn: int = 1):
-    """Drop-in for fabric_search._indexing.trainer.assign: (scores, labels); 1-D when topn == 1."""
+def assign(x: np.ndarray, centroids: np.ndarray, metric: str = "cosine", *, topn: int = 1):
+    """Nearest centroids of each row: (scores, labels), 1-D when topn == 1.
+
+    Cosine (unit vectors) scores are similarities, higher is closer. Euclidean scores are squared
+    distances, lower is closer."""
     if NATIVE is not None:
         s, l = NATIVE.assign_lists(_f32(x), _f32(centroids), metric, int(topn))
     else:
@@ -64,7 +67,7 @@ def cluster_sums_and_counts(labels: np.ndarray, x: np.ndarray, k: int):
 
 
 def cluster_sums(labels: np.ndarray, x: np.ndarray, k: int) -> np.ndarray:
-    """Drop-in for fabric_search._indexing.trainer._cluster_sums (float64 k x d)."""
+    """Per-cluster sums of the rows of x (float64, k x d)."""
     return cluster_sums_and_counts(labels, x, k)[0]
 
 

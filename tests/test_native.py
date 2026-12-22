@@ -1,7 +1,5 @@
 """Tests for fabric_search._native.
 
-Run:  python -m pytest experiments/performance/tests   (or: python experiments/performance/tests/test_perf.py)
-
 * Reference kernels and codecs are checked against plain NumPy maths.
 * Parity tests (native vs reference) run only when the compiled module is installed (CI wheel job).
 * The store is tested end to end with MemoryIO (no OneLake): full index, partial index with
@@ -15,20 +13,17 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-import fabric_search._native as native  # noqa: E402
 from fabric_search._native import _reference as ref  # noqa: E402
 from fabric_search._native import kernels as K  # noqa: E402
 from fabric_search._native._backend import NATIVE  # noqa: E402
-from fabric_search._indexing.codecs import Codec  # noqa: E402
+from fabric_search._indexing.codecs import CODECS, Codec  # noqa: E402
 from fabric_search._indexing.stores.delta_config import PerfConfig  # noqa: E402
 from fabric_search._indexing.stores.layout import SortedSpill  # noqa: E402
-from fabric_search._indexing.stores.delta_lakehouse import FastLakehouseStore  # noqa: E402
+from fabric_search._indexing.stores.delta_lakehouse import DeltaLakehouseStore  # noqa: E402
 from fabric_search._indexing.stores.tableio import MemoryIO, sql_where  # noqa: E402
 
 from fabric_search._indexing import IndexConfig, ReindexPolicy  # noqa: E402
 from fabric_search._indexing.manager import VectorIndexManager  # noqa: E402
-from fabric_search._indexing.trainer import _cluster_sums as root_cluster_sums  # noqa: E402
-from fabric_search._indexing.trainer import assign as root_assign  # noqa: E402
 
 
 def blobs(n=6000, d=32, centers=60, spread=0.3, seed=0, shift=0.0):
@@ -51,12 +46,13 @@ class TestReferenceKernels(unittest.TestCase):
         np.testing.assert_allclose(np.linalg.norm(out[[0, 1, 4]], axis=1), 1, rtol=1e-6)
         self.assertEqual(float(np.abs(out[3]).sum()), 0.0)
 
-    def test_assign_matches_root(self):
+    def test_assign_matches_plain_numpy(self):
         x = unit(blobs(3000, 24))
         c = unit(blobs(50, 24, seed=3))
         for metric in ("cosine", "euclidean"):
             s, l = ref.assign_lists(x, c, metric)
-            rs, rl = root_assign(x, c, metric)
+            key = x @ c.T if metric == "cosine" else -((x[:, None] - c[None]) ** 2).sum(2)
+            rl, rs = key.argmax(1), key.max(1) if metric == "cosine" else -key.max(1)
             self.assertGreaterEqual(np.mean(l[:, 0] == rl), 0.999)
             np.testing.assert_allclose(s[:, 0], rs, rtol=1e-4, atol=1e-4)
 
@@ -66,11 +62,11 @@ class TestReferenceKernels(unittest.TestCase):
         self.assertTrue((np.diff(s[:, :5], axis=1) <= 1e-7).all())
         self.assertTrue(np.isnan(s[:, 5:]).all() and (l[:, 5:] == -1).all())
 
-    def test_cluster_sums_matches_root(self):
+    def test_cluster_sums_matches_plain_numpy(self):
         x = blobs(4000, 12)
         lab = np.random.default_rng(2).integers(0, 30, 4000)
         s, cnt = ref.cluster_sums(lab, x, 30)
-        np.testing.assert_allclose(s, root_cluster_sums(lab, x, 30), rtol=1e-9)
+        np.testing.assert_allclose(s, [x[lab == i].astype("float64").sum(0) for i in range(30)], rtol=1e-6)
         self.assertEqual(cnt.tolist(), np.bincount(lab, minlength=30).tolist())
 
     def test_truncate(self):
@@ -103,7 +99,7 @@ class TestCodecs(unittest.TestCase):
         self.assertLess(float(np.percentile(err, 99)), float(c.params["scale"].max()))
 
     def test_bytes_per_vector(self):
-        sizes = {n: Codec.calibrate(n, self.x).encode(self.x[:3]).shape[1] for n in native.CODECS}
+        sizes = {n: Codec.calibrate(n, self.x).encode(self.x[:3]).shape[1] for n in CODECS}
         self.assertEqual(sizes, {"float32": 256, "bfloat16": 128, "float16": 128, "int8": 64, "binary": 8})
 
     def test_scores_equal_decoded_inner_products(self):
@@ -158,7 +154,7 @@ class TestCodecs(unittest.TestCase):
         self.assertGreater(r[("binary", True)], r[("binary", False)])
 
 
-class TestConfigAndAccelerate(unittest.TestCase):
+class TestConfig(unittest.TestCase):
     def test_codec_defaults(self):
         self.assertEqual(PerfConfig().keep_original, "none")
         p = PerfConfig(vector_codec="int8")
@@ -170,20 +166,10 @@ class TestConfigAndAccelerate(unittest.TestCase):
         with self.assertRaises(ValueError):
             PerfConfig(vector_codec="int4")
 
-    def test_accelerate_patches_and_restores(self):
+    def test_training_uses_the_kernels(self):
         import fabric_search._indexing.trainer as tr
-        before = tr.assign
-        done = native.accelerate(force=True)
-        try:
-            self.assertIs(tr.assign, K.assign)
-            self.assertIs(tr._cluster_sums, K.cluster_sums)
-            self.assertIn("fabric_search._indexing.ivf", done["assign"])
-            from fabric_search._indexing import train_centroids
-            r = train_centroids(unit(blobs(3000, 16, 20)), 32, "cosine", "builtin_emeans", nepochs=2.0)
-            self.assertEqual(r.centroids.shape, (32, 16))
-        finally:
-            native.deaccelerate()
-        self.assertIs(tr.assign, before)
+        self.assertIs(tr.assign, K.assign)
+        self.assertIs(tr.cluster_sums, K.cluster_sums)
 
     def test_sql_where(self):
         self.assertEqual(sql_where([("a", "=", "x'y"), ("b", "in", [1, 2]), ("c", "not_null", None)]),
@@ -285,7 +271,7 @@ BASE = "mem://ws/lh/Tables"
 
 
 def make_store(io, perf=None, change_mode="cdf", nlist=64):
-    st = FastLakehouseStore(BASE, "docs", change_mode=change_mode,
+    st = DeltaLakehouseStore(BASE, "docs", change_mode=change_mode,
                             change_column="modified_at" if change_mode == "column" else None,
                             perf=perf or PerfConfig(batch_rows=2500), io=io)
     cfg = IndexConfig(metric="cosine", nlist=nlist, min_rows_for_index=100, backend="builtin_emeans",
@@ -313,7 +299,7 @@ def recall(store, x, n=30, k=10, seed=1):
 class TestStore(unittest.TestCase):
     def test_extreme_cosine_vectors_score_the_same_in_tail_and_index(self):
         io = MemoryIO()
-        st = FastLakehouseStore(BASE, "docs", io=io)
+        st = DeltaLakehouseStore(BASE, "docs", io=io)
         c = np.eye(2, dtype=np.float32)
         tiny, huge = np.finfo(np.float32).smallest_subnormal, np.finfo(np.float32).max
         io.put(st.src, {"id": [0], "embedding": [[.8, .6]], "modified_at": [1]}, SRC_SCHEMA)
@@ -342,7 +328,7 @@ class TestStore(unittest.TestCase):
 
     def test_invalid_latest_vector_suppresses_old_in_cdf(self):
         io = MemoryIO()
-        st = FastLakehouseStore(BASE, "docs", io=io)
+        st = DeltaLakehouseStore(BASE, "docs", io=io)
         q = np.array([1., 0.], dtype=np.float32)
         c = np.array([[1., 0.], [-1., 0.]], dtype=np.float32)
         io.put(st.src, {"id": [0, 1, 2], "embedding": [[1., 0.], [.8, .6], [-1., 0.]],
@@ -367,7 +353,7 @@ class TestStore(unittest.TestCase):
 
     def test_cdf_nullable_ragged_changes_retain_membership_until_checkpoint(self):
         io = MemoryIO()
-        st = FastLakehouseStore(BASE, "docs", io=io)
+        st = DeltaLakehouseStore(BASE, "docs", io=io)
         c = np.array([[1., 0.]], dtype=np.float32)
         io.put(st.src, {"id": [0, 1, 2], "embedding": [[1., 0.], [.9, .4], [.8, .6]],
                         "modified_at": [1, 1, 1]}, SRC_SCHEMA)
@@ -401,7 +387,7 @@ class TestStore(unittest.TestCase):
         self.assertEqual(st.search(c[0], 1)[["id", "source"]].values.tolist(), [["0", "index"]])
 
     def test_cdf_overwrite_delete_plus_insert_is_an_update(self):
-        st = FastLakehouseStore(BASE, "docs", io=MemoryIO())
+        st = DeltaLakehouseStore(BASE, "docs", io=MemoryIO())
         for flip in (False, True):                      # the row order inside a commit is not defined
             order = np.arange(5)[::-1] if flip else np.arange(5)
             ups, dels = st._latest_changes({
@@ -414,7 +400,7 @@ class TestStore(unittest.TestCase):
             self.assertEqual(sorted(dels.tolist()), ["b", "gone"])
 
     def test_cdf_duplicate_id_in_one_commit_is_reported_and_suppressed(self):
-        st = FastLakehouseStore(BASE, "docs", io=MemoryIO())
+        st = DeltaLakehouseStore(BASE, "docs", io=MemoryIO())
         changes = {
             "id": np.array(["a", "a", "b", None], dtype=object),
             "embedding": np.array([[1., 0.], [0., 1.], [1., 1.], [1., 1.]]),
@@ -427,7 +413,7 @@ class TestStore(unittest.TestCase):
 
     def test_cdf_changed_ids_do_not_consume_index_top_k(self):
         io = MemoryIO()
-        st = FastLakehouseStore(BASE, "docs", io=io)
+        st = DeltaLakehouseStore(BASE, "docs", io=io)
         q = np.array([1., 0.], dtype=np.float32)
         io.put(st.src, {"id": np.arange(4), "embedding": np.array(
             [[1., 0.], [.99, .1], [.9, .4], [.8, .6]], dtype=np.float32),
@@ -567,7 +553,7 @@ class TestStore(unittest.TestCase):
     def test_rejects_quantized_euclidean(self):
         io = MemoryIO()
         seed_source(io, n=2000)
-        st = FastLakehouseStore(BASE, "docs", metric="euclidean", perf=PerfConfig(vector_codec="int8"), io=io)
+        st = DeltaLakehouseStore(BASE, "docs", metric="euclidean", perf=PerfConfig(vector_codec="int8"), io=io)
         self.assertTrue(st.acquire_lock("test", "build", 0))
         try:
             with self.assertRaises(ValueError):
@@ -581,7 +567,7 @@ class TestStore(unittest.TestCase):
         from fabric_search._indexing.stores.tableio import TableIO
 
         cloud = "abfss://workspace@example.invalid/lakehouse/Tables"
-        st = FastLakehouseStore(cloud, "docs", io=TableIO())
+        st = DeltaLakehouseStore(cloud, "docs", io=TableIO())
         for op in (lambda: st.acquire_lock("a", "build", 0), st.compact):
             with self.assertRaisesRegex(RuntimeError, "external writer_coordinator"):
                 op()
@@ -612,8 +598,8 @@ class TestStore(unittest.TestCase):
                     raise AssertionError("called outside writer scope")
 
         io = FakeIO()
-        first = FastLakehouseStore(cloud, "docs", io=io, writer_coordinator=coordinate)
-        second = FastLakehouseStore(cloud, "docs", io=io, writer_coordinator=coordinate)
+        first = DeltaLakehouseStore(cloud, "docs", io=io, writer_coordinator=coordinate)
+        second = DeltaLakehouseStore(cloud, "docs", io=io, writer_coordinator=coordinate)
         self.assertTrue(first.acquire_lock("a", "build", 0))
         first.release_lock("wrong owner")
         self.assertTrue(first.holds_lock("a"))
@@ -631,7 +617,7 @@ class TestStore(unittest.TestCase):
         seed_source(io, n=2000)
         st, mgr = make_store(io, nlist=16)
         self.assertTrue(st.acquire_lock("a", "full_index", 60))
-        other = FastLakehouseStore(BASE, "docs", perf=PerfConfig(batch_rows=2500), io=io)
+        other = DeltaLakehouseStore(BASE, "docs", perf=PerfConfig(batch_rows=2500), io=io)
         self.assertFalse(other.acquire_lock("b", "full_index", 60), "second claim must lose while the first is live")
         st.release_lock("a")
         self.assertTrue(other.acquire_lock("b", "full_index", 60), "lease is free after release")

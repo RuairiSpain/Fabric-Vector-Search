@@ -34,6 +34,8 @@ from typing import List, Optional, Tuple
 
 import numpy as np
 
+from ..codecs import Codec
+from ..memory_ivf import MemoryIVF
 from ..state import IndexState, parse_iso, to_json, utcnow
 from ..vectors import l2_normalize
 from .base import ChangeFeedUnavailable, IndexBusyError, StaleStateError, VectorStore
@@ -66,7 +68,7 @@ def _is_cdf_gap(e: BaseException) -> bool:
     return any(p.lower() in s.lower() for p in _CDF_GAP)
 
 
-class LakehouseStore(VectorStore):
+class SparkLakehouseStore(VectorStore):
     def __init__(self, spark, source_table: str, id_column: str = "id", vector_column: str = "embedding",
                  metric: str = "cosine", change_mode: str = "cdf", change_column: Optional[str] = None,
                  layout: str = "zorder", change_lookback_minutes: float = 0.0, state_cache_seconds: float = 30.0,
@@ -643,58 +645,14 @@ class LakehouseStore(VectorStore):
         return score_dataframe(self.spark, df, query, k, self.metric, normalize_rows=True)
 
     # ------------------------------------------------------------------ in-memory mode
-    def load_in_memory(self, use_faiss: bool = True):
-        """Load the active index into the notebook for millisecond searches.
-
-        Returns an object with .search(queries, k, nprobe) -> (scores, ids).
-        Uses a FAISS IndexIVFFlat built on the same centroids when FAISS is installed,
-        else the NumPy IVFSearcher. Memory: rows x dim x 4 bytes.
-        """
-        from ..ivf import IVFSearcher
+    def load_in_memory(self) -> MemoryIVF:
+        """The active index in this session's memory, for millisecond searches: .search(queries, k, nprobe)
+        returns (scores, ids), higher scores closer. Memory: rows x dimensions x 4 bytes."""
         st = self.read_state()
         if st is None:
             raise RuntimeError("no active index; run full_index first")
         pdf = to_pandas(self.spark.table(self.index_table(st.index_version)))
-        x = collect_vectors(pdf)
-        ids = pdf["id"].astype(str).values
-        c = self.load_centroids(st.index_version)
-        if use_faiss:
-            try:
-                import faiss
-                d = x.shape[1]
-                metric = faiss.METRIC_INNER_PRODUCT if self.metric == "cosine" else faiss.METRIC_L2
-                quant = faiss.IndexFlatIP(d) if self.metric == "cosine" else faiss.IndexFlatL2(d)
-                quant.add(c)
-                ivf = faiss.IndexIVFFlat(quant, d, len(c), metric)
-                ivf.is_trained = True
-                ivf.add_core(len(x), faiss.swig_ptr(x), faiss.swig_ptr(np.arange(len(x), dtype="int64")),
-                             faiss.swig_ptr(pdf["cluster_id"].values.astype("int64")))
-                return _FaissWrapper(ivf, ids, st.nprobe, self.metric)
-            except ImportError:
-                pass
-        return _NumpyWrapper(IVFSearcher(c, x, pdf["cluster_id"].values, ids, self.metric), st.nprobe, self.metric)
-
-
-class _FaissWrapper:
-    def __init__(self, index, ids, nprobe, metric):
-        self.index, self.ids, self.nprobe, self.metric = index, ids, nprobe, metric
-
-    def search(self, queries, k=10, nprobe=None):
-        q = np.atleast_2d(np.asarray(queries, dtype="float32"))
-        if self.metric == "cosine":
-            q = q / np.maximum(np.linalg.norm(q, axis=1, keepdims=True), 1e-12)
-        self.index.nprobe = nprobe or self.nprobe
-        s, i = self.index.search(q, k)
-        return s, np.where(i >= 0, self.ids[np.maximum(i, 0)], None)
-
-
-class _NumpyWrapper:
-    def __init__(self, searcher, nprobe, metric):
-        self.searcher, self.nprobe, self.metric = searcher, nprobe, metric
-
-    def search(self, queries, k=10, nprobe=None):
-        q = np.atleast_2d(np.asarray(queries, dtype="float32"))
-        if self.metric == "cosine":
-            q = q / np.maximum(np.linalg.norm(q, axis=1, keepdims=True), 1e-12)
-        s, ids, _ = self.searcher.search(q, k, nprobe or self.nprobe)
-        return s, ids
+        codec = Codec("float32", st.dim)
+        x = collect_vectors(pdf).reshape(-1, st.dim)
+        return MemoryIVF(self.load_centroids(st.index_version), pdf["id"].astype(str).values, pdf["cluster_id"].values,
+                         codec.encode(x), codec, metric=self.metric, nprobe=st.nprobe)

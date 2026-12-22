@@ -3,7 +3,7 @@
 EventhouseEngine  direct to an Eventhouse KQL database (fastest; one query per search,
                   one small lookup per extra page). Used for Eventhouse indexes, and for
                   Lakehouse indexes exposed through an accelerated OneLake shortcut.
-LocalEngine       in-process, on pandas and NumPy. Tests, notebooks and small data sets.
+LocalEngine       in-process, on NumPy. Tests, notebooks and small data sets.
 """
 from __future__ import annotations
 
@@ -19,10 +19,10 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from .generation import IncompatibleGeneration, indexed_core
 from ..exceptions import HttpResponseError, FeatureNotSupportedError, ResourceNotFoundError, missing_table
 from .._query.fields import retrievable_leaf
-from .kql import (Names, _SEARCH_DOC_RESERVED, _doc_columns, avg_len_query, build_search, count_query,
+from .kql import (EXACT_MAX_ROWS, MIN_SELECTIVITY, Names, _SEARCH_DOC_RESERVED, _doc_columns, avg_len_query, build_search, count_query,
                   data_key_record_query, data_key_versions_query, fetch_query, prepare_search_filters, q,
                   registry_get, s, sample_query, state_query)
-from .._query.plan import Plan, RankedResult, order_hits
+from .._query.plan import EFFORT_FACTOR, Plan, RankedResult, order_hits
 from ..indexes.models import SearchIndex
 from ..models import IndexingResult
 
@@ -652,15 +652,13 @@ class LocalEngine:
         if field in self._backends:
             return self._backends[field]
         import numpy as np
-        import pandas as pd
-        from .._notebook.backends.memory import MemoryBackend
+        from .._indexing.ivf import IVFSearcher
         key = self.index.key_field.name
         rows = [(d[key], d[field]) for d in self._docs.values() if d.get(field) is not None]
         be = None
         if rows:
             ids, vectors = zip(*rows)
-            be = MemoryBackend(ids, np.asarray(vectors).reshape(-1, dims), pd.DataFrame({"id": ids}),
-                               nprobe=self.nprobe, metric=metric, nlist=self.nlist, seed=self.seed)
+            be = IVFSearcher.build(ids, np.asarray(vectors).reshape(-1, dims), metric, self.nlist, self.seed)
         self._backends[field] = be
         return be
 
@@ -722,12 +720,11 @@ class LocalEngine:
         return out[:leg.k], matched
 
     def _vector(self, plan: Plan, leg, allowed: Optional[set]):
+        """[(id, score)] best first."""
         import numpy as np
-        import pandas as pd
-        from .._notebook.filters import In
-        def frame(pairs, k):
-            pairs = sorted(pairs, key=lambda x: (-x[0], x[1]))[:k]
-            return pd.DataFrame({"id": [i for _, i in pairs], "score": [s for s, _ in pairs]})
+
+        def ranked(pairs, k):
+            return [(i, score) for score, i in sorted(pairs, key=lambda x: (-x[0], x[1]))[:k]]
 
         mode = "preFilter" if plan.security is not None else plan.filter_mode
         candidate_filter = allowed if mode == "preFilter" or leg.exhaustive else None
@@ -749,24 +746,26 @@ class LocalEngine:
             cand = cand[:kk]
             if spec.rescore:
                 cand = self._exact_vectors(leg, {i for _, i in cand})
-            res = frame(cand, leg.k)
+            res = ranked(cand, leg.k)
         elif leg.exhaustive or leg.metric == "dotProduct":
-            res = frame(self._exact_vectors(leg, candidate_filter), kk)
+            res = ranked(self._exact_vectors(leg, candidate_filter), kk)
         else:
             be = self._ensure(leg.field, leg.metric, leg.dims)
             if be is None:
-                return frame([], 0)
-            q_ = np.asarray(leg.vector, dtype="float64")
-            nprobe = leg.nprobe or max(1, round(be.nprobe * {"fast": .5, "balanced": 1, "accurate": 2}.get(leg.effort or "balanced", 1)))
-            flt = In("id", tuple(sorted(candidate_filter))) if candidate_filter is not None else None
-            exact = flt is not None and (len(candidate_filter) <= 20000 or len(candidate_filter) / be.total_rows() < 0.01)
-            res, _ = be.vector_search(q_, kk, nprobe, flt, exact)
+                return []
+            nprobe = leg.nprobe or max(1, round(self.nprobe * EFFORT_FACTOR.get(leg.effort or "balanced", 1)))
+            mask = None
+            if candidate_filter is not None:
+                mask = np.fromiter((i in candidate_filter for i in be.ids), dtype=bool, count=len(be.ids))
+                if len(candidate_filter) <= EXACT_MAX_ROWS or len(candidate_filter) / len(be.ids) < MIN_SELECTIVITY:
+                    nprobe = None
+            res = be.search_allowed(leg.vector, kk, nprobe, mask)
         if allowed is not None:
-            res = res[res["id"].astype(str).isin(allowed)]
+            res = [(i, score) for i, score in res if i in allowed]
         for threshold in (leg.min_similarity, leg.min_search_score):
             if threshold is not None:
-                res = res[res["score"] >= threshold]
-        return res.head(leg.k).reset_index(drop=True)
+                res = [(i, score) for i, score in res if score >= threshold]
+        return res[:leg.k]
 
     def _exact_vectors(self, leg, allowed):
         import numpy as np
@@ -801,15 +800,14 @@ class LocalEngine:
                             snapshot_fetch=snapshot_fetch, order_applied=bool(plan.order_by and not plan.client_order))
 
     def _search_snapshot(self, plan: Plan, synonym_maps):
-        import pandas as pd
-        from .._notebook.fusion import rrf
+        from .._query.fusion import rrf
         from .._query.relevance import compute_facets
         self.counter["search"] += 1
         allowed_main = self._allowed(plan.effective_filter(), synonym_maps)
-        lists, weights, names = [], [], []
+        lists, weights = [], []
         for leg in plan.vectors:
             allowed = self._allowed(plan.effective_filter(leg), synonym_maps) if leg.own_filter else allowed_main
-            lists.append(self._vector(plan, leg, allowed)); weights.append(leg.weight); names.append(leg.name)
+            lists.append(self._vector(plan, leg, allowed)); weights.append(leg.weight)
         matched_main, matched_text = [], {}
         texts = ([plan.text] if plan.text is not None else []) + list(plan.extra_text)
         visible = self._allowed(plan.security, synonym_maps) if (texts and plan.security is not None) else None
@@ -819,16 +817,13 @@ class LocalEngine:
                 matched_text.update(dict.fromkeys(matched))
             if t is plan.text:
                 matched_main = matched
-            lists.append(pd.DataFrame({"id": [k for k, _ in top], "score": [s for _, s in top]}))
-            weights.append(t.weight); names.append(t.name)
+            lists.append(top); weights.append(t.weight)
         if plan.browse:
             ids = [i for i in self._docs if allowed_main is None or i in allowed_main]
             hits = [{"id": i, "score": 1.0} for i in ids]
-        elif len(lists) == 1:
-            hits = [{"id": str(i), "score": float(sc)} for i, sc in zip(lists[0]["id"], lists[0]["score"])]
         else:
-            fused = rrf(lists, weights, names, plan.rrf_k)
-            hits = [{"id": str(i), "score": float(sc)} for i, sc in zip(fused["id"], fused["score"])]
+            fused = lists[0] if len(lists) == 1 else rrf(lists, weights, plan.rrf_k)
+            hits = [{"id": i, "score": float(score)} for i, score in fused]
         hits = sorted(hits, key=lambda h: (-h["score"], h["id"]))
         if not plan.browse:
             hits = hits[:plan.rank_pool or plan.window]

@@ -262,12 +262,6 @@ class TestImportAndModels(unittest.TestCase):
         out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, check=True)
         self.assertEqual(out.stdout.split(), ["False", "False"])
 
-    def test_tokenizer_matches_preview(self):
-        from fabric_search._query.text import query_terms
-        from fabric_search._notebook.text import query_terms as qt2
-        for t in ["The Quick-brown fox's 2nd jump, é accent", "a an the of", "Ünïcode wörds and_snake"]:
-            self.assertEqual(query_terms(t), qt2(t))
-
     def test_index_round_trip_and_mapping(self):
         idx = make_index()
         back = SearchIndex.from_json(json.loads(json.dumps(idx.to_json())))

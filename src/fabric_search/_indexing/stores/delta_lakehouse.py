@@ -1,15 +1,15 @@
-"""FastLakehouseStore: the Lakehouse store without Spark.
+"""DeltaLakehouseStore: the Lakehouse store without Spark.
 
 Implements fabric_search._indexing.stores.base.VectorStore, so VectorIndexManager (full index, partial
 index, auto re-index policy, effort presets, warm start, validation) works unchanged:
 
     from fabric_search._indexing.manager import VectorIndexManager
-    store = FastLakehouseStore(tables_uri("<workspace-id>", "<lakehouse-id>"), "docs",
+    store = DeltaLakehouseStore(tables_uri("<workspace-id>", "<lakehouse-id>"), "docs",
                                writer_coordinator=coordinate_writer)
     mgr = VectorIndexManager(store, IndexConfig(metric="cosine"))
     mgr.full_index()
 
-Differences from the Spark LakehouseStore:
+Differences from the Spark SparkLakehouseStore:
 * runs in a Fabric *Python* notebook (single node, 2-64 vCores) - no Spark session to start or pay for
 * reads with DuckDB over the Delta table's Arrow dataset, writes / merges / deletes with delta-rs
 * math in Rust (fabric_search_native) when installed, else NumPy
@@ -62,7 +62,7 @@ def _now64() -> np.datetime64:
     return np.datetime64(datetime.now(timezone.utc).replace(tzinfo=None), "us")
 
 
-class FastLakehouseStore(VectorStore):
+class DeltaLakehouseStore(VectorStore):
     def __init__(self, tables_uri: str, source_table: str, id_column: str = "id", vector_column: str = "embedding",
                  metric: str = "cosine", change_mode: str = "cdf", change_column: Optional[str] = None,
                  perf: Optional[PerfConfig] = None, io: Optional[TableIO] = None,

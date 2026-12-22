@@ -11,7 +11,7 @@ from typing import Optional, Sequence
 
 import numpy as np
 
-from .trainer import assign
+from .trainer import assign, train_centroids
 
 
 def _topk(scores: np.ndarray, k: int, higher_is_better: bool):
@@ -83,6 +83,35 @@ class IVFSearcher:
         nlist = len(self.centroids)
         self._starts = np.searchsorted(self._sorted_labels, np.arange(nlist), side="left")
         self._ends = np.searchsorted(self._sorted_labels, np.arange(nlist), side="right")
+
+    @classmethod
+    def build(cls, ids: Sequence, vectors: np.ndarray, metric: str = "cosine", nlist: Optional[int] = None,
+              seed: int = 1234) -> "IVFSearcher":
+        """Train centroids on prepared vectors (unit length for cosine) and assign every row."""
+        from .config import IndexConfig
+        x = np.asarray(vectors, dtype="float32")
+        k = int(min(nlist or IndexConfig(min_rows_for_index=0).resolve_nlist(len(x)), max(1, len(x) // 39)))
+        centroids = train_centroids(x, k, metric, "auto", 5, seed).centroids
+        return cls(centroids, x, assign(x, centroids, metric)[1], np.asarray(ids, dtype=object), metric)
+
+    def search_allowed(self, query: np.ndarray, k: int, nprobe: Optional[int] = None,
+                       allowed: Optional[np.ndarray] = None):
+        """[(id, score)] for one query, best first; equal scores are ordered by id. Higher scores are closer.
+
+        nprobe=None scans every row. allowed is a boolean row mask applied before ranking."""
+        q = np.asarray(query, dtype="float64")
+        if nprobe is None:
+            rows = np.arange(len(self.vectors))
+        else:
+            _, probes = assign(q[None, :], self.centroids, self.metric,
+                               topn=max(1, min(int(nprobe), len(self.centroids))))
+            rows = np.concatenate([self._order[self._starts[c]:self._ends[c]] for c in np.ravel(probes)])
+        if allowed is not None:
+            rows = rows[allowed[rows]]
+        v = self.vectors[rows]
+        s = v @ q if self.metric == "cosine" else -((v - q) ** 2).sum(1)
+        top = np.lexsort((self.ids[rows].astype(str), -s))[:k]
+        return [(str(self.ids[r]), float(x)) for r, x in zip(rows[top], s[top])]
 
     @property
     def list_sizes(self) -> np.ndarray:

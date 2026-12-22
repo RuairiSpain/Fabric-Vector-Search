@@ -1,4 +1,4 @@
-"""Integration test: FastLakehouseStore + DeltaRsIO against real Delta tables in a local folder.
+"""Integration test: DeltaLakehouseStore + DeltaRsIO against real Delta tables in a local folder.
 
 Needs `deltalake`, `duckdb` and `pyarrow` (pip install -e .[dev]); skipped otherwise. CI runs it on
 every pull request, so the Arrow <-> NumPy conversions, delta-rs MERGE / DELETE / CDF and the
@@ -42,8 +42,10 @@ class TestDeltaRsLocal(unittest.TestCase):
     def _mgr(self, codec="bfloat16"):
         from fabric_search._indexing import IndexConfig, ReindexPolicy
         from fabric_search._indexing.manager import VectorIndexManager
-        from fabric_search._native import DeltaRsIO, FastLakehouseStore, PerfConfig
-        st = FastLakehouseStore(self.dir, "docs", io=DeltaRsIO(), perf=PerfConfig(vector_codec=codec, batch_rows=1500),
+        from fabric_search._indexing.stores.delta_config import PerfConfig
+        from fabric_search._indexing.stores.delta_lakehouse import DeltaLakehouseStore
+        from fabric_search._indexing.stores.tableio import DeltaRsIO
+        st = DeltaLakehouseStore(self.dir, "docs", io=DeltaRsIO(), perf=PerfConfig(vector_codec=codec, batch_rows=1500),
                                 writer_coordinator=lambda _: self.writer_lock)
         cfg = IndexConfig(metric="cosine", nlist=32, min_rows_for_index=100, backend="builtin_emeans",
                           validation_queries=40)
@@ -89,7 +91,7 @@ class TestDeltaRsLocal(unittest.TestCase):
     def test_chunked_write_keeps_cluster_order(self):
         import pyarrow.parquet as pq
         from deltalake import DeltaTable
-        from fabric_search._native import DeltaRsIO
+        from fabric_search._indexing.stores.tableio import DeltaRsIO
         uri = os.path.join(self.dir, "chunks")
         schema = {"cluster_id": "int32", "embedding": "vector"}
         c = np.repeat(np.arange(40, dtype=np.int32), 100)

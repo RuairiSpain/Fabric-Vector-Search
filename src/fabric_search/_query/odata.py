@@ -12,10 +12,11 @@ Supported, with the AI Search semantics:
     bare booleans    isActive, not isActive, rooms/any(r: r/smoking)
     literals         'str' (''=quote), numbers, true false null, ISO-8601 datetimes, geography'...'
 
-Two back ends:
+Three back ends:
     to_kql(ctx)   -> CompiledFilter: a KQL pipe segment (`where ...`, plus `mv-apply` steps for
                      lambdas that need per-element evaluation). Values are always escaped; field
                      names are checked against the index.
+    to_spark_sql  -> a Spark SQL predicate over the source table of a Lakehouse index.
     matches(doc)  -> Python evaluation (LocalEngine, permission trimming, tests).
 """
 from __future__ import annotations
@@ -374,9 +375,6 @@ class _Parser:
 def parse(text: Union[str, Node, None]) -> Optional[Node]:
     if text is None or isinstance(text, Node):
         return text
-    if hasattr(text, "fields") and type(text).__module__.endswith("preview.filters"):
-        from .._notebook.filters import to_odata   # builder expressions from the tier 1 API
-        text = to_odata(text)
     if not isinstance(text, str):
         raise ODataError("filter must be an OData string")
     return _Parser(text).parse() if text.strip() else None
@@ -713,6 +711,87 @@ def _q(name: str) -> str:
 
 def to_kql(node: Optional[Node], index, text_predicate=None) -> Optional[CompiledFilter]:
     return KqlContext(index, text_predicate).compile(node)
+
+
+# =========================================================================== Spark SQL back end
+_SQL_OPS = {"eq": "=", "ne": "<>", "gt": ">", "ge": ">=", "lt": "<", "le": "<="}
+_NUMERIC = {"Edm.Int16", "Edm.Int32", "Edm.Int64", "Edm.SByte", "Edm.Byte", "Edm.Double", "Edm.Single", "Edm.Half"}
+
+
+def _sql_str(v: str) -> str:
+    return "'" + v.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def _sql_lit(v, edm: str) -> str:
+    """Literal for a column of the given type. A literal of another type is an error."""
+    if isinstance(v, bool):
+        ok, out = edm == "Edm.Boolean", "TRUE" if v else "FALSE"
+    elif isinstance(v, (int, float)):
+        ok = edm in _NUMERIC and (isinstance(v, float) or -2 ** 63 <= v < 2 ** 63)
+        out = f"{v}L" if isinstance(v, int) else f"{v!r}D" if math.isfinite(v) else f"DOUBLE('{v!r}')"
+    elif edm == "Edm.DateTimeOffset":
+        try:
+            d = _utc(v if isinstance(v, datetime) else parse_iso(v))
+        except ValueError:
+            raise ODataError(f"{v!r} is not a date and time") from None
+        ok, out = True, f"TIMESTAMP '{d.strftime('%Y-%m-%d %H:%M:%S.%f')}+00:00'"
+    else:
+        ok, out = edm == "Edm.String" and isinstance(v, str), _sql_str(str(v))
+    if not ok:
+        raise ODataError(f"cannot compare a field of type {edm} with {v!r}")
+    return out
+
+
+def to_spark_sql(node: Optional[Node], index) -> Optional[str]:
+    """Spark SQL predicate with the null rules of matches(): a comparison with a null value is false,
+    except ne, which is true. Every term is therefore true or false, never null."""
+    if node is None:
+        return None
+
+    def expr(path, scope):
+        f = resolve(index, path.parts, {k: v[0] for k, v in scope.items()})
+        parts = [_ident(p) for p in path.parts]
+        first = scope[parts[0]][1] if parts[0] in scope else f"`{parts[0]}`"
+        return ".".join([first] + [f"`{p}`" for p in parts[1:]]), f
+
+    def ev(n, scope):
+        if isinstance(n, (And, Or)):
+            return f"({ev(n.left, scope)} {'AND' if isinstance(n, And) else 'OR'} {ev(n.right, scope)})"
+        if isinstance(n, Not):
+            return f"(NOT {ev(n.inner, scope)})"
+        if isinstance(n, Const):
+            return "TRUE" if n.value else "FALSE"
+        if isinstance(n, Principals):
+            ids = ", ".join(_sql_str(i) for i in n.ids + ("all",))
+            return "(" + " OR ".join(f"COALESCE(arrays_overlap(`{_ident(f)}`, array({ids})), FALSE)"
+                                     for f in n.fields) + ")"
+        if isinstance(n, Lambda):
+            e, f = expr(n.path, scope)
+            if n.body is None:
+                return f"COALESCE(size({e}) > 0, FALSE)"
+            var = f"fvs_x{len(scope)}"
+            body = ev(n.body, dict(scope, **{n.var: (f, var)}))
+            fn, empty = ("exists", "FALSE") if n.kind == "any" else ("forall", "TRUE")
+            return f"COALESCE({fn}({e}, {var} -> {body}), {empty})"
+        if isinstance(n, In):
+            e, f = expr(n.path, scope)
+            if not n.values:
+                return "FALSE"
+            return f"COALESCE(CAST({e} AS STRING) IN ({', '.join(_sql_str(v) for v in n.values)}), FALSE)"
+        if isinstance(n, BoolRef):
+            return f"COALESCE({expr(n.path, scope)[0]} = TRUE, FALSE)"
+        if isinstance(n, Cmp) and not isinstance(n.left, GeoDistance):
+            e, f = expr(n.left, scope)
+            if n.value is None:
+                return f"({e} IS {'NULL' if n.op == 'eq' else 'NOT NULL'})"
+            if isinstance(n.value, float) and math.isnan(n.value):
+                return "TRUE" if n.op == "ne" else "FALSE"
+            c = f"{e} {_SQL_OPS[n.op]} {_sql_lit(n.value, _elem_type(f))}"
+            if n.op in ("gt", "ge") and _elem_type(f) in ("Edm.Double", "Edm.Single", "Edm.Half"):
+                c += f" AND NOT isnan({e})"          # Spark sorts NaN above every number
+            return f"COALESCE({c}, {'TRUE' if n.op == 'ne' else 'FALSE'})"
+        raise ODataError("search.ismatch and geo functions are not supported in a Lakehouse filter")
+    return ev(node, {})
 
 
 # =========================================================================== Python back end
