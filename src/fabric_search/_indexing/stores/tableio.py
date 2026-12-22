@@ -15,11 +15,10 @@ Filters: list of (column, op, value) with op in  =  <=  >  in  not_null  is_null
 """
 from __future__ import annotations
 
-import os
 import shutil
 import threading
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 import numpy as np

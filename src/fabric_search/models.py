@@ -6,7 +6,7 @@ Fabric-only additions are prefixed `fabric_` (search effort / nprobe for the IVF
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, Optional, Sequence
 
 
 class _CaseInsensitiveEnum(str, Enum):

@@ -9,8 +9,8 @@ import uuid
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator, List, Optional, Union  # noqa: F401
 
-from .._capabilities import _Profiled, check_pipeline_target, require_preview
-from ..exceptions import (HttpResponseError, PreviewFeatureNotAvailable, ResourceExistsError, ResourceNotFoundError,
+from .._engines import check_pipeline_target
+from ..exceptions import (HttpResponseError, FeatureNotSupportedError, ResourceExistsError, ResourceNotFoundError,
                           missing_table)
 from .._http import HttpPipeline
 from .._engines.kql import (q, registry_checkpoint_query, registry_get, registry_history, registry_put,
@@ -43,13 +43,13 @@ def _reject_conditions(kwargs):
     if (getattr(condition, "name", condition) not in (None, "Unconditionally")
             or any(kwargs.get(k) is not None for k in ("etag", "if_match", "if_none_match"))
             or any(str(k).lower() in ("if-match", "if-none-match") for k in (kwargs.get("headers") or {}))):
-        raise PreviewFeatureNotAvailable("conditional Eventhouse administration", 2,
+        raise FeatureNotSupportedError("conditional Eventhouse administration",
                                          "The append-only registry cannot atomically check and apply an ETag.")
 
 
 def _reject_table_drop(requested):
     if requested:
-        raise PreviewFeatureNotAvailable("SDK physical table deletion", 2,
+        raise FeatureNotSupportedError("SDK physical table deletion",
                                          "The SDK only removes definitions; manage physical data separately.")
 
 
@@ -73,7 +73,6 @@ def validate_index(index: SearchIndex) -> None:
         for f in sg.source_fields:
             if f not in index.searchable_fields():
                 raise ValueError(f"suggester {sg.name}: source field {f} must be searchable")
-    vs = index.vector_search
     for f in _walk(index.fields):
         for a in (f.analyzer_name, f.search_analyzer_name, f.index_analyzer_name):
             if a is not None:
@@ -218,13 +217,12 @@ def _conn(endpoint, credential, database, audience, transport, retry_total, conn
     return KustoConnection(endpoint, database, wrap(credential), http, audience)
 
 
-class SearchIndexClient(_Profiled):
+class SearchIndexClient:
     """Create and manage indexes (and knowledge sources / bases) in an Eventhouse KQL database."""
 
     def __init__(self, endpoint: str, credential, *, database: Optional[str] = None, audience: Optional[str] = None,
                  transport=None, retry_total: int = 3, connection_timeout: float = 30.0, fabric_connection=None,
                  **kwargs):
-        self._capture_profile()
         self._endpoint, self._credential, self._kw = endpoint, credential, dict(kwargs, database=database,
                                                                                   audience=audience, transport=transport)
         self._conn = _conn(endpoint, credential, database, audience, transport, retry_total, connection_timeout,
@@ -286,7 +284,7 @@ class SearchIndexClient(_Profiled):
                                **kwargs) -> SearchIndex:
         _reject_conditions(kwargs)
         if allow_index_downtime:
-            raise PreviewFeatureNotAvailable("allow_index_downtime", 2)
+            raise FeatureNotSupportedError("allow_index_downtime")
         return self._save(index, must_not_exist=False)
 
     def get_index(self, name: str, **kwargs) -> SearchIndex:
@@ -339,7 +337,7 @@ class SearchIndexClient(_Profiled):
         from .._search_client import SearchClient
         kw = {k: v for k, v in self._kw.items() if v is not None}
         kw.update(kwargs)
-        return SearchClient._from_profile(self._preview_enabled, self._endpoint, index_name, self._credential, **kw)
+        return SearchClient(self._endpoint, index_name, self._credential, **kw)
 
     # ------------------------------------------------------------------ synonym maps (tier 2)
     def create_synonym_map(self, synonym_map: SynonymMap, **kwargs) -> SynonymMap:
@@ -420,10 +418,10 @@ class SearchIndexClient(_Profiled):
         retirement. Neither operation is supported. batch_size is retained for compatibility;
         no documents are scanned and the legacy 'remaining' result field is None."""
         if reencrypt:
-            raise PreviewFeatureNotAvailable("direct Eventhouse data-key re-encryption", 4,
+            raise FeatureNotSupportedError("direct Eventhouse data-key re-encryption",
                                              "Re-encryption requires atomic document replacement.")
         if retire_old_keys:
-            raise PreviewFeatureNotAvailable("direct Eventhouse data-key retirement", 4,
+            raise FeatureNotSupportedError("direct Eventhouse data-key retirement",
                                              "Retirement requires enforceable write fencing.")
         _reject_conditions(kwargs)
         idx = self.get_index(index_name)
@@ -445,7 +443,6 @@ class SearchIndexClient(_Profiled):
         if kind == "SearchIndexKnowledgeSource":
             self.get_index(knowledge_source.search_index_parameters.search_index_name)
         elif kind in ("IndexedOneLakeKnowledgeSource", "AzureBlobKnowledgeSource"):
-            require_preview("knowledge_sources_non_index", enabled=self._preview_enabled)
             from ..knowledgebases._sources import generate_ingestion
             gen = generate_ingestion(knowledge_source)
             self.create_or_update_index(gen["index"])
@@ -494,7 +491,7 @@ _JOB_STATUS = {"NotStarted": "inProgress", "InProgress": "inProgress", "Complete
                "Failed": "transientFailure", "Cancelled": "reset", "Deduped": "success"}
 
 
-class SearchIndexerClient(_Profiled):
+class SearchIndexerClient:
     """Indexers = Fabric notebook / pipeline jobs (the root package's full_index, incremental
     and maintain notebooks). run_indexer starts the job through the Fabric REST API with the
     client's credential (managed identity or service principal needs Contributor on the
@@ -509,7 +506,6 @@ class SearchIndexerClient(_Profiled):
                  fabric_search_client_factory=None, fabric_embedder=None, fabric_kusto_factory=None,
                  fabric_embedding_cache=None, fabric_delta_reader=None, fabric_allowed_skill_destinations=None,
                  **kwargs):
-        self._capture_profile()
         self._endpoint, self._credential = endpoint, credential
         self._kw = dict(kwargs, database=database, audience=audience, transport=transport)
         self._conn = _conn(endpoint, credential, database, audience, transport, retry_total, connection_timeout,
@@ -566,8 +562,7 @@ class SearchIndexerClient(_Profiled):
             else:
                 from .._search_client import SearchClient
                 kw = {k: v for k, v in self._kw.items() if v is not None}
-                self._clients[index_name] = SearchClient._from_profile(
-                    self._preview_enabled, self._endpoint, index_name, self._credential, **kw)
+                self._clients[index_name] = SearchClient(self._endpoint, index_name, self._credential, **kw)
         return self._clients[index_name]
 
     def _index_def(self, name: str) -> SearchIndex:
@@ -620,7 +615,7 @@ class SearchIndexerClient(_Profiled):
                 raise ValueError("indexer target client and engine do not agree on the target schema")
             if client._rt.require_delegated or (projection and (
                     index.permission_fields() or index.fabric_sensitivity_label_field)):
-                raise PreviewFeatureNotAvailable("protected SDK indexer projection targets", 2,
+                raise FeatureNotSupportedError("protected SDK indexer projection targets",
                                                  "Stale document enumeration must be complete.")
             definition = index.to_json()
             definition.pop("e_tag", None)
@@ -636,7 +631,6 @@ class SearchIndexerClient(_Profiled):
         if sk is not None:
             from .._ingest.indexer import SkillRunner
             SkillRunner.check_supported(sk)
-        require_preview("sdk_indexer_pipeline", enabled=self._preview_enabled)
 
         source = ds.as_dict()
         for field in ("fabric_records", "e_tag"):
@@ -727,7 +721,7 @@ class SearchIndexerClient(_Profiled):
         _reject_conditions(kwargs)
         ix = self.get_indexer(name)
         if fabric_clear_cache and not ix.data_source_name:
-            raise PreviewFeatureNotAvailable("SDK cache reset on Fabric job indexers", 2,
+            raise FeatureNotSupportedError("SDK cache reset on Fabric job indexers",
                                              "Fabric jobs manage their own cache.")
         with _claim_pipeline(name):
             if ix.data_source_name:

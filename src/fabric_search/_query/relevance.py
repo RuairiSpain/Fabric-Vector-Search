@@ -263,7 +263,6 @@ def highlight_text(text: str, analyzer, is_hit, pre: str, post: str, max_fragmen
         sent = m.group(0).strip()
         if not sent:
             continue
-        off = m.start() + (len(m.group(0)) - len(m.group(0).lstrip()))
         hits = [(a, b) for t, a, b, _ in analyzer.analyze(sent) if is_hit(t)]
         if not hits:
             continue

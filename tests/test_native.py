@@ -9,7 +9,6 @@ Run:  python -m pytest experiments/performance/tests   (or: python experiments/p
   sorted layout, disk spill, in-memory search, maintenance and live validation.
 """
 import os
-import sys
 import unittest
 
 import numpy as np

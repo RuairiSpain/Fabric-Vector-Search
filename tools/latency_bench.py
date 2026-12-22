@@ -7,7 +7,6 @@
 
 Uses DefaultAzureCredential (managed identity, az login, ...). Random unit query vectors
 unless --text is given (then the index vectorizer embeds it once and the cache is warm).
-Set FABRIC_VECSEARCH_ENABLE_PREVIEW=1 before running with --text.
 Prints p50 / p95 for the first page (one search round trip) and for the next page (lookup).
 """
 from __future__ import annotations

@@ -7,7 +7,7 @@ same and the in-memory backend is an exact reference for the Spark / KQL ones.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Iterable, List, Optional, Sequence, Tuple
+from typing import Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd

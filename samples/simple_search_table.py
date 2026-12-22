@@ -1,7 +1,7 @@
 """SearchTable: semantic search over an existing table with minimal code.
 
 Runs locally with no services (in-memory Eventhouse stand-in, local engine, hashing embedder):
-    FABRIC_VECSEARCH_ENABLE_PREVIEW=1 python samples/simple_search_table.py
+    python samples/simple_search_table.py
 
 Direct Eventhouse does not support build or refresh, even with opt-in. For an already populated
 search table, use SearchTable.open() with appropriate operator trust configuration.

@@ -1,10 +1,10 @@
-"""Agentic retrieval with planning + answer synthesis + streaming, served over MCP.
+"""Agentic retrieval with planning + answer synthesis + streaming.
 Runs locally with a stand-in chat model; on Fabric give the knowledge base a real model:
     KnowledgeBase(..., models=[KnowledgeBaseAzureOpenAIModel(azure_open_ai_parameters=
         AzureOpenAIVectorizerParameters(resource_url=<aoai>, deployment_name="gpt-4.1-mini"))])
 and drop fabric_llm=.
 
-    FABRIC_VECSEARCH_ENABLE_PREVIEW=1 python samples/sdk_agentic_retrieval_mcp.py
+    python samples/sdk_agentic_retrieval.py
 """
 import json
 import os
@@ -49,8 +49,3 @@ for event in kb.retrieve_stream(req):
     elif event["type"] == "activity":
         print("plan + searches:", [(a["type"], a.get("search")) for a in event["activity"]])
 print()
-
-# Serve it to agents over MCP (Copilot Studio, Foundry Agent Service, VS Code ...):
-#   from fabric_search._server import SearchApp
-#   # Loopback-only trusted demo; shared deployments need verified principal/resource callbacks.
-#   app = SearchApp({"docs": engine}, knowledge_bases={"kb": kb}, isolated_trusted=True, allow_anonymous=True)

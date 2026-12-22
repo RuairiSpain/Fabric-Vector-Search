@@ -7,7 +7,6 @@ DuckDB reads are exercised exactly as in Fabric, only with a local path instead 
 import importlib.util
 import os
 import shutil
-import sys
 import tempfile
 import threading
 import unittest

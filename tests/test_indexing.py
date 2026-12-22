@@ -502,7 +502,6 @@ class TestReviewFixes(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------- round 3
-import math
 from fabric_search._indexing.state import IndexState as _IS, to_json
 from fabric_search._indexing.stores import eventhouse as eh
 from fabric_search._indexing.stores.spark_common import enable_arrow, to_pandas

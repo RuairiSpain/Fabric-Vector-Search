@@ -22,7 +22,6 @@ import json
 import math
 import re
 import struct
-import time
 import xml.etree.ElementTree as ET
 import zipfile
 from copy import deepcopy
@@ -528,12 +527,13 @@ class SkillRunner:
 
     @classmethod
     def check_supported(cls, skillset):
-        from .._features import stub
+        from ..exceptions import FeatureNotSupportedError
         for skill in skillset.skills:
             kind = skill.odata_type.rsplit(".", 1)[-1]
             if kind.endswith("Skill") and callable(getattr(cls, "_" + kind, None)):
                 continue
-            stub("cognitive_skill", f"skill {skill.odata_type} is not available.")
+            raise FeatureNotSupportedError(
+                f"skill {skill.odata_type}", "Call Azure AI services from a WebApiSkill or a Fabric notebook.")
 
     def run_many(self, skillset, roots: List[dict], *, use_cache=True):
         self.check_supported(skillset)

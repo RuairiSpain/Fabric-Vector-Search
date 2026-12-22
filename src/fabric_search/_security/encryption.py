@@ -364,8 +364,8 @@ class FieldCipher:
         """Remove every key except the active one and `keep`. Only call this once no stored value
         can use those keys again. The Eventhouse registry does not allow this operation."""
         if not self._allow_retirement:
-            from ..exceptions import PreviewFeatureNotAvailable
-            raise PreviewFeatureNotAvailable("direct Eventhouse data-key retirement", 4,
+            from ..exceptions import FeatureNotSupportedError
+            raise FeatureNotSupportedError("direct Eventhouse data-key retirement",
                                              "Retirement requires enforceable write fencing.")
         active = self.active_key_id()
         gone = [i for i in self._load_keys() if i != active and i not in set(keep)]

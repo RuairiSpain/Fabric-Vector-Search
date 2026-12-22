@@ -16,7 +16,7 @@ from typing import Callable, Dict, List, Optional, Sequence
 from .._destinations import AML_AUDIENCE, custom_headers, vectorizer_destinations, vectorizer_target
 from ..exceptions import HttpResponseError
 from .._http import HttpPipeline
-from ..identity import COGNITIVE_SERVICES_SCOPE, auth_headers, check_cognitive_endpoint, cognitive_headers, wrap
+from ..identity import auth_headers, check_cognitive_endpoint, cognitive_headers, wrap
 
 _PROMPT = """You are a search relevance judge. Score how well each passage answers the query.
 Scale: 0 = irrelevant, 1 = related but does not answer, 2 = partly answers, 3 = answers, 4 = answers fully and precisely.

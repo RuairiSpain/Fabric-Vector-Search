@@ -10,7 +10,6 @@ import json
 import math
 import os
 import random
-import sys
 import unittest
 import warnings
 import zipfile
@@ -19,7 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, ".."))
 warnings.filterwarnings("ignore", category=UserWarning)
 
-from test_sdk import DIM, FakeKusto, cos, hashing_vectorizer, make_docs, make_index, overlap_reranker, sdk_profile  # noqa: E402
+from test_sdk import DIM, FakeKusto, cos, hashing_vectorizer, overlap_reranker  # noqa: E402
 from fabric_search import ClientAuthenticationError, HttpResponseError, ResourceNotFoundError, SearchClient
 from fabric_search._engines.engine import EventhouseEngine, LocalEngine, prepare_document  # noqa: E402
 from fabric_search._http import Response  # noqa: E402
@@ -28,7 +27,7 @@ from fabric_search.indexes import SearchIndexClient, SearchIndexerClient  # noqa
 from fabric_search.indexes._index_client import create_commands, validate_index  # noqa: E402
 from fabric_search._ingest.indexer import Reader, run_indexer  # noqa: E402
 from fabric_search.indexes.models import *  # noqa: E402,F401,F403
-from fabric_search.models import (HybridSearch, IndexingResult, VectorizableImageBinaryQuery,
+from fabric_search.models import (IndexingResult, VectorizableImageBinaryQuery,
                                   VectorizableImageUrlQuery, VectorizableTextQuery, VectorizedQuery)
 
 GUID = "00000000-0000-0000-0000-0000000000{:02d}"
@@ -155,7 +154,6 @@ class TestFacetsHighlightsScoring(unittest.TestCase):
         stem = list(self.client.search("runs", search_fields=["description"], highlight_fields="description", top=1))
         self.assertIn("<em>running</em>", stem[0]["@search.highlights"]["description"][0])   # en.lucene stemming
 
-    @sdk_profile("1")
     def test_scoring_profile_functions_and_text_weights(self):
         idx = hotel_index(scoring_profiles=[
             ScoringProfile(name="fresh", functions=[FreshnessScoringFunction(
@@ -194,8 +192,7 @@ class TestQuerySyntaxAnalyzersSynonyms(unittest.TestCase):
         cls.index = hotel_index(syn=["s1"])
         synonyms = [SynonymMap(name="s1", synonyms=["usa, united states, america", "color => colour", "jacuzzi => spa"])]
         cls.client, cls.eng = local(cls.index, synonym_maps=synonyms)
-        with sdk_profile("1"):
-            cls.preview_client, _ = local(cls.index, synonym_maps=synonyms)
+        cls.preview_client, _ = local(cls.index, synonym_maps=synonyms)
 
     def ids(self, q, **kw):
         c = self.preview_client if kw.get("query_type") == "full" else self.client
@@ -357,9 +354,6 @@ def _docx(text):
 
 class TestIndexerPipeline(unittest.TestCase):
     def setUp(self):
-        profile = sdk_profile("1")
-        profile.__enter__()
-        self.addCleanup(profile.__exit__, None, None, None)
         self.conn = FakeKusto()
         chunk_index = SearchIndex(name="chunks", fields=[
             SimpleField(name="cid", type="Edm.String", key=True, filterable=True),
@@ -1017,36 +1011,13 @@ class TestIndexerPipeline(unittest.TestCase):
         self._checkpoint_indexer()
         self.client._rt.engine = object()
         n = len(self.conn.cmds)
-        from test_sdk import PREVIEW_ENV
-        for profile in (None, "1"):
-            with sdk_profile(profile), SearchIndexerClient("memory://", None, fabric_connection=self.conn,
-                                                           fabric_search_client_factory=lambda _: self.client) as c:
-                for op in (c.run_indexer, c.reset_indexer):
-                    with self.assertRaises(NotImplementedError) as denied:
-                        op("ix")
-                    self.assertNotIn(PREVIEW_ENV, str(denied.exception))
+        with SearchIndexerClient("memory://", None, fabric_connection=self.conn,
+                                                       fabric_search_client_factory=lambda _: self.client) as c:
+            for op in (c.run_indexer, c.reset_indexer):
+                with self.assertRaises(NotImplementedError):
+                    op("ix")
         self.assertEqual(len(self.conn.cmds), n)
 
-    def test_default_indexer_can_read_pipeline_metadata_but_not_run_or_reset(self):
-        from unittest.mock import patch
-        from fabric_search import PreviewFeatureNotAvailable
-        from fabric_search._ingest.indexer import Reader
-        self._checkpoint_source(9)
-        self.ixc.create_indexer(SearchIndexer(name="ix", target_index_name="chunks", data_source_name="ds"))
-        with sdk_profile():
-            client = SearchIndexerClient("memory://", None, fabric_connection=self.conn,
-                                         fabric_search_client_factory=lambda _: self.client)
-        with client, patch.object(Reader, "read") as read:
-            self.assertEqual(client.get_indexer("ix").data_source_name, "ds")
-            writes = self.conn.cmds.copy()
-            with sdk_profile("1"):
-                for args, call in (({}, client.run_indexer), ({"fabric_clear_cache": True}, client.reset_indexer)):
-                    with self.assertRaisesRegex(PreviewFeatureNotAvailable, "sdk_indexer_pipeline"):
-                        call("ix", **args)
-            read.assert_not_called()
-            self.assertEqual(self.conn.cmds, writes)
-        self.assertIsNone(self.ixc.run_indexer("ix"))
-        self.assertIn("9", self.engine.docs)
 
     def test_direct_eventhouse_projection_is_rejected_before_parent_writes(self):
         from fabric_search._engines.engine import EventhouseEngine
@@ -1192,14 +1163,8 @@ def fake_llm(messages, json_mode=False, stream=False):
 
 class TestSemanticAnswersRewritesSpellerImages(unittest.TestCase):
     @classmethod
-    @sdk_profile("1")
     def setUpClass(cls):
         cls.client, cls.eng = local(fabric_llm=None)
-
-    def setUp(self):
-        profile = sdk_profile("1")
-        profile.__enter__()
-        self.addCleanup(profile.__exit__, None, None, None)
 
     def test_captions_and_extractive_answers(self):
         r = self.client.search("rooftop pool wifi", query_type="semantic", semantic_configuration_name="sem",
@@ -1247,9 +1212,6 @@ class TestSemanticAnswersRewritesSpellerImages(unittest.TestCase):
 
 class TestKnowledgeBasesAndMcp(unittest.TestCase):
     def setUp(self):
-        profile = sdk_profile("1")
-        profile.__enter__()
-        self.addCleanup(profile.__exit__, None, None, None)
         from fabric_search.knowledgebases import (KnowledgeBase, KnowledgeSourceReference,
                                                   SearchIndexKnowledgeSource, SearchIndexKnowledgeSourceParameters,
                                                   WebKnowledgeSource, WebKnowledgeSourceParameters,
@@ -1343,32 +1305,6 @@ class TestKnowledgeBasesAndMcp(unittest.TestCase):
         for k in [("index", "lake-index"), ("dataSource", "lake-datasource"), ("skillset", "lake-skillset"),
                   ("indexer", "lake-indexer")]:
             self.assertIn(k, kinds)
-
-    def test_mcp_endpoint(self):
-        from fabric_search._http import HttpPipeline
-        from fabric_search._server import SearchApp
-        from test_sdk import wsgi_transport
-        app = SearchApp({"hotels": self.eng}, vectorizer=hashing_vectorizer, knowledge_bases={"kb": self.kb()},
-                        isolated_trusted=True, allow_anonymous=True)
-        http = HttpPipeline(transport=wsgi_transport(app))
-        url = "https://search.example.com/knowledgebases/kb/mcp"
-        try:
-            init = http.send("POST", url, json_body={"jsonrpc": "2.0", "id": 1, "method": "initialize",
-                                                     "params": {"protocolVersion": "2025-06-18"}}).json()
-            self.assertIn("tools", init["result"]["capabilities"])
-            tools = http.send("POST", url, json_body={"jsonrpc": "2.0", "id": 2, "method": "tools/list"}).json()
-            self.assertEqual(tools["result"]["tools"][0]["name"], "knowledge_base_retrieve")
-            res = http.send("POST", url, json_body={"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
-                "name": "knowledge_base_retrieve", "arguments": {"queries": ["wifi hotel"]}}}).json()
-            payload = json.loads(res["result"]["content"][0]["text"])
-            self.assertTrue(payload and "ref_id" in payload[0])
-            sug = http.send("POST", "https://search.example.com/indexes/hotels/docs/search",
-                            json_body={"search": "wifi", "facets": ["category"], "highlight": "description",
-                                       "top": 2}).json()
-            self.assertIn("@search.facets", sug)
-            self.assertIn("<em>wifi</em>", sug["value"][0]["@search.highlights"]["description"][0])
-        finally:
-            http.close()
 
 
 # ============================================================================ tier 4

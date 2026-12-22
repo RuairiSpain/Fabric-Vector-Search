@@ -8,9 +8,8 @@ def indexed_core():
 
     confirm = getattr(eventhouse, "confirmed_active_state", None)
     if not (callable(confirm) and callable(getattr(kql, "current_assignments", None))):
-        from ..exceptions import PreviewFeatureNotAvailable
-        raise PreviewFeatureNotAvailable(
-            "indexed Eventhouse vector search", 2,
+        from ..exceptions import FeatureNotSupportedError
+        raise FeatureNotSupportedError("indexed Eventhouse vector search",
             "The loaded fabric_search._indexing lacks confirmed state and source revision support. "
             "Use a core with both capabilities, or explicitly request exhaustive search.")
     return kql, confirm

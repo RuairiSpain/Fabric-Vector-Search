@@ -16,7 +16,6 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
-from .._capabilities import _Profiled, require_preview
 from .._http import HttpPipeline
 from ..identity import OnBehalfOf, wrap
 from ..indexes._index_client import _Registry, _conn
@@ -64,11 +63,10 @@ def _kind(v) -> Optional[str]:
     return str(getattr(v, "value", v))
 
 
-class KnowledgeBaseRetrievalClient(_Profiled):
+class KnowledgeBaseRetrievalClient:
     def __init__(self, endpoint: str, knowledge_base_name: str, credential, *, database: Optional[str] = None,
                  max_workers: int = 8, fabric_connection=None, on_behalf_of: Optional[OnBehalfOf] = None,
                  fabric_llm: Optional[Callable] = None, fabric_web_search: Optional[Callable] = None, **kwargs):
-        self._capture_profile()
         self._endpoint, self._cred = endpoint, credential
         self.knowledge_base_name = knowledge_base_name
         self._search_client_factory = kwargs.pop("fabric_search_client_factory", None)
@@ -91,8 +89,7 @@ class KnowledgeBaseRetrievalClient(_Profiled):
             else:
                 from .._search_client import SearchClient
                 kw = {k: v for k, v in self._kw.items() if v is not None and k != "fabric_connection"}
-                self._clients[index_name] = SearchClient._from_profile(
-                    self._preview_enabled, self._endpoint, index_name, self._cred, **kw)
+                self._clients[index_name] = SearchClient(self._endpoint, index_name, self._cred, **kw)
         return self._clients[index_name]
 
     def _llm(self, kb):
@@ -248,7 +245,6 @@ class KnowledgeBaseRetrievalClient(_Profiled):
     # ------------------------------------------------------------------ public API
     def retrieve(self, retrieval_request: KnowledgeBaseRetrievalRequest, *,
                  query_source_authorization: Optional[str] = None, **kwargs) -> KnowledgeBaseRetrievalResponse:
-        require_preview("knowledge_base_retrieval", enabled=self._preview_enabled)
         kb, mode, content, refs, activity = self._retrieve(retrieval_request, query_source_authorization)
         if mode == "answerSynthesis":
             t = time.perf_counter()
@@ -265,7 +261,6 @@ class KnowledgeBaseRetrievalClient(_Profiled):
         """Events: {"type": "activity", "activity": [...]}, {"type": "references", "references": [...]},
         {"type": "answer_delta", "delta": "..."} (answerSynthesis) or {"type": "extractive", "text": ...},
         then {"type": "done", "response": KnowledgeBaseRetrievalResponse}."""
-        require_preview("knowledge_base_streaming", enabled=self._preview_enabled)
         return self._stream(retrieval_request, query_source_authorization)
 
     def _stream(self, retrieval_request, query_source_authorization):

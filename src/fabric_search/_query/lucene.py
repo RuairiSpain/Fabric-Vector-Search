@@ -19,9 +19,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field as dc_field
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
-from .analysis import (Analyzer, Synonyms, build_analyzer, field_analyzers, hidden_text_column, leaf_text_fields,
+from .analysis import (Analyzer, Synonyms, field_analyzers, hidden_text_column, leaf_text_fields,
                        needs_hidden_column, values_at)
 from .text import KQL_WORD_REGEX
 

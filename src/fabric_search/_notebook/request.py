@@ -19,9 +19,8 @@ habits and settings carry over:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence, Union
+from typing import Any, Dict, List, Optional, Sequence
 
-import numpy as np
 import pandas as pd
 
 FILTER_MODES = ("preFilter", "postFilter", "strictPostFilter")

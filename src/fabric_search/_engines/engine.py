@@ -3,11 +3,7 @@
 EventhouseEngine  direct to an Eventhouse KQL database (fastest; one query per search,
                   one small lookup per extra page). Used for Eventhouse indexes, and for
                   Lakehouse indexes exposed through an accelerated OneLake shortcut.
-EndpointEngine    any HTTP endpoint that speaks the Azure AI Search REST shape for
-                  docs/search, docs/index, docs/$count and docs/{key}: the reference
-                  server in fabric_search._server (Lakehouse hosting).
-LocalEngine       in-process, pandas + the preview in-memory backend. Tests, notebooks,
-                  and the engine inside the reference server.
+LocalEngine       in-process, on pandas and NumPy. Tests, notebooks and small data sets.
 """
 from __future__ import annotations
 
@@ -21,7 +17,7 @@ from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .generation import IncompatibleGeneration, indexed_core
-from ..exceptions import HttpResponseError, PreviewFeatureNotAvailable, ResourceNotFoundError, missing_table
+from ..exceptions import HttpResponseError, FeatureNotSupportedError, ResourceNotFoundError, missing_table
 from .._query.fields import retrievable_leaf
 from .kql import (Names, _SEARCH_DOC_RESERVED, _doc_columns, avg_len_query, build_search, count_query,
                   data_key_record_query, data_key_versions_query, fetch_query, prepare_search_filters, q,
@@ -194,7 +190,6 @@ def _text_match(index, synonym_maps):
 # ============================================================================ Eventhouse
 class EventhouseEngine:
     supports_window = True
-    server_side_ai = False
     supports_ordered_window = True
 
     def __init__(self, conn, index_ttl: float = 300, state_ttl: float = 30, stats_ttl: float = 3600,
@@ -320,7 +315,7 @@ class EventhouseEngine:
 
         def save_key(i, wrapped):
             if wrapped is None:
-                raise PreviewFeatureNotAvailable("direct Eventhouse data-key retirement", 4,
+                raise FeatureNotSupportedError("direct Eventhouse data-key retirement",
                                                  "Retirement requires enforceable write fencing.")
             self._save_key_record("dataKeyVersion", f"{index.name}/{i}", wrapped)
 
@@ -543,8 +538,7 @@ class EventhouseEngine:
     @staticmethod
     def check_write_actions(action_names, *, assume_new=False):
         if any(a in ("merge", "mergeOrUpload") or a == "upload" and not assume_new for a in action_names):
-            raise PreviewFeatureNotAvailable(
-                "direct Eventhouse document replacement", 2,
+            raise FeatureNotSupportedError("direct Eventhouse document replacement",
                 "Merge, mergeOrUpload and replacement upload require atomic writes. "
                 "Use fabric_assume_new=True only for append-only uploads of new, unique keys.")
         if any(a not in ("upload", "delete") for a in action_names):
@@ -586,11 +580,11 @@ def _all_fields(fields):
 
 # ============================================================================ Local (in-process)
 class LocalEngine:
-    """In-process engine: the preview MemoryBackend (e-means IVF in NumPy) for vectors, and a
-    Python implementation of everything else (full filters, BM25 with analyzers and synonyms,
-    compression, facets, security trimming). Tests, notebooks, and the reference server."""
+    """In-process engine: e-means IVF in NumPy for vectors, and a Python implementation of
+    everything else (full filters, BM25 with analyzers and synonyms, compression, facets,
+    security trimming)."""
+    atomic_writes = True         # a batch replaces documents under one lock
     supports_window = True
-    server_side_ai = False
     supports_ordered_window = True
 
     def __init__(self, index: SearchIndex, documents: Sequence[dict] = (), nlist: Optional[int] = None,
@@ -929,72 +923,3 @@ class LocalEngine:
 def _values(doc, path):
     from .._query.analysis import values_at
     return values_at(doc, path)
-
-
-# ============================================================================ HTTP endpoint (AI Search REST shape)
-class EndpointEngine:
-    supports_window = False      # each page is a fresh request
-    server_side_ai = True        # text vector queries and semantic ranking run on the server
-
-    def __init__(self, endpoint: str, pipeline, credential, audience: Optional[str], api_version: str):
-        from ..identity import auth_headers
-        self.base = endpoint.rstrip("/")
-        self.http, self.cred, self.api_version = pipeline, credential, api_version
-        self.scope = audience
-        self._auth = auth_headers
-
-    def _h(self, cred=None, query_source_authorization=None):
-        h = self._auth(cred or self.cred, self.scope) if (cred or self.cred) is not None else {}
-        if query_source_authorization:
-            h["x-ms-query-source-authorization"] = query_source_authorization
-        return h
-
-    def _url(self, path: str) -> str:
-        return f"{self.base}{path}{'&' if '?' in path else '?'}api-version={self.api_version}"
-
-    def get_index(self, name, cred=None):
-        return None   # definition stays on the server
-
-    def search_raw(self, index_name: str, body: dict, cred=None, query_source_authorization: Optional[str] = None) -> dict:
-        h = self._h(cred, query_source_authorization)
-        return self.http.send("POST", self._url(f"/indexes/{index_name}/docs/search"), h, json_body=body).json()
-
-    def search_next(self, index_name, link, body, query_source_authorization=None, *, validate_continuation=None):
-        from urllib.parse import quote, unquote, urljoin, urlsplit
-        url = self._url(f"/indexes/{index_name}/docs/search")
-        if link:
-            dest = urlsplit(urljoin(url, link))
-            origin = urlsplit(url)
-            paths = {origin.path, origin.path.removesuffix("/search")}
-            paths.add(f"{origin.path.rsplit('/indexes/', 1)[0]}/indexes('{quote(index_name, safe='')}')/docs/search.post.search")
-            paths.add(f"{origin.path.rsplit('/indexes/', 1)[0]}/indexes('{quote(index_name, safe='')}')/docs")
-            if ((dest.scheme, dest.netloc) != (origin.scheme, origin.netloc) or dest.fragment
-                    or unquote(dest.path) not in {unquote(p) for p in paths}):
-                raise ValueError("search continuation must stay on the configured index search endpoint")
-            url = dest.geturl()
-        if validate_continuation is not None:
-            validate_continuation(url if link else None)
-        return self.http.send("POST" if body is not None else "GET", url,
-                              self._h(query_source_authorization=query_source_authorization), json_body=body).json()
-
-    def get_document(self, index_name: str, key: str, select: Optional[List[str]], cred=None,
-                     query_source_authorization=None) -> dict:
-        from urllib.parse import quote
-        sel = f"?$select={','.join(select)}" if select else ""
-        return self.http.send("GET", self._url(f"/indexes/{index_name}/docs/{quote(str(key), safe='')}{sel}"),
-                              self._h(cred, query_source_authorization)).json()
-
-    def document_count(self, index_name: str, cred=None, query_source_authorization=None) -> int:
-        return int(self.http.send("GET", self._url(f"/indexes/{index_name}/docs/$count"),
-                                  self._h(cred, query_source_authorization)).text().strip().lstrip("\ufeff"))
-
-    def post_raw(self, index_name: str, op: str, body: dict, cred=None, query_source_authorization=None) -> dict:
-        """docs/suggest and docs/autocomplete."""
-        return self.http.send("POST", self._url(f"/indexes/{index_name}/docs/{op}"),
-                              self._h(cred, query_source_authorization), json_body=body).json()
-
-    def index_raw(self, index_name: str, actions: List[dict], cred=None) -> List[IndexingResult]:
-        r = self.http.send("POST", self._url(f"/indexes/{index_name}/docs/index"), self._h(cred),
-                           json_body={"value": actions}, retryable=False).json()
-        return [IndexingResult(key=v["key"], succeeded=v["status"], status_code=v.get("statusCode", 200),
-                               error_message=v.get("errorMessage")) for v in r.get("value", [])]

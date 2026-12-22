@@ -18,7 +18,7 @@ bit-for-bit. See docs/04-hybrid-search.md.
 from __future__ import annotations
 
 import time
-from typing import List, Optional, Sequence
+from typing import Optional, Sequence
 
 import numpy as np
 import pandas as pd
@@ -27,7 +27,7 @@ from ..._indexing.kql import _q, _score_expr as _core_score, s as _kstr
 
 from ..._engines.generation import check_generation, current_source_rows, indexed_core
 from ..._limits import MAX_VECTOR_CANDIDATES
-from ..filters import Expr, to_kql
+from ..filters import to_kql
 from ..text import BM25Params, bm25_idf
 from .base import SearchBackend
 

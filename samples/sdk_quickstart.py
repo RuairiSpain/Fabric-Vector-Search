@@ -1,7 +1,7 @@
 """Experimental Eventhouse query with text embedding and semantic ranking.
 
 Run with appropriate Azure identity and approved hosts:
-    FABRIC_VECSEARCH_ENABLE_PREVIEW=1 python samples/sdk_quickstart.py
+    python samples/sdk_quickstart.py
 """
 import os
 

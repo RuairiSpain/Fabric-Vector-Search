@@ -24,7 +24,6 @@ import pandas as pd
 from .._indexing.config import QUERY_EFFORT_NPROBE_FACTOR
 
 from .backends.base import SearchBackend
-from .._capabilities import preview_enabled, require_preview
 from .filters import Expr, check_fields, parse_filter, to_odata
 from .fusion import rrf
 from .profile import SearchProfile
@@ -41,7 +40,6 @@ def _empty():
 class SearchClient:
     def __init__(self, backend: SearchBackend, profile: Optional[SearchProfile] = None,
                  vectorizer: Optional[Vectorizer] = None, reranker: Optional[Reranker] = None):
-        self._preview_enabled = preview_enabled()
         self.backend = backend
         self.profile = profile or SearchProfile()
         self.vectorizer = vectorizer
@@ -58,7 +56,6 @@ class SearchClient:
             raise ValueError("rerank=True needs a reranker: pass reranker= to SearchClient")
         if not self.profile.rerank_field:
             raise ValueError("profile has no content_field / text_fields for the reranker to read")
-        require_preview("semantic_reranking", enabled=self._preview_enabled)
 
     # ------------------------------------------------------------------ public API
     def search(self, request: Optional[SearchRequest] = None, **kw) -> SearchResults:
@@ -88,7 +85,6 @@ class SearchClient:
         if any(vq.vector is None for vq in req.vector_queries):
             if self.vectorizer is None:
                 raise ValueError("VectorQuery(text=...) needs a vectorizer: pass vectorizer= to SearchClient")
-            require_preview("vectorizable_text_query", enabled=self._preview_enabled)
 
         # 1. vectorize
         t = time.perf_counter()

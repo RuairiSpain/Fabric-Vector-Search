@@ -25,7 +25,6 @@ Identifiers: table and column names are validated and back-quoted in every SQL s
 """
 from __future__ import annotations
 
-import json
 import re
 import time
 import uuid
@@ -681,7 +680,6 @@ class _FaissWrapper:
         self.index, self.ids, self.nprobe, self.metric = index, ids, nprobe, metric
 
     def search(self, queries, k=10, nprobe=None):
-        import faiss
         q = np.atleast_2d(np.asarray(queries, dtype="float32"))
         if self.metric == "cosine":
             q = q / np.maximum(np.linalg.norm(q, axis=1, keepdims=True), 1e-12)

@@ -5,7 +5,6 @@ No network: an in-memory Eventhouse registry, a local engine, a hashing embedder
 """
 import json
 import os
-import sys
 import tempfile
 import unittest
 import warnings
@@ -14,7 +13,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, ".."))
 warnings.filterwarnings("ignore", category=UserWarning)
 
-from test_sdk import DIM, PREVIEW_ENV, FakeKusto, hashing_vectorizer, sdk_profile  # noqa: E402
+from test_sdk import DIM, FakeKusto, hashing_vectorizer  # noqa: E402
 from fabric_search import HttpResponseError  # noqa: E402
 from fabric_search._engines.engine import LocalEngine  # noqa: E402
 from fabric_search._simple import DEFAULT_OPTIONS, SearchTable, derive_names, resolve_options  # noqa: E402
@@ -140,41 +139,33 @@ class TestNaming(unittest.TestCase):
 
 class TestBuildAndSearch(unittest.TestCase):
     def test_direct_search_uses_stored_reranker_on_first_and_bound_calls(self):
-        from unittest.mock import Mock, patch
-        from fabric_search import PreviewFeatureNotAvailable
+        from unittest.mock import patch
         from fabric_search._engines.engine import EventhouseEngine
         from fabric_search._query.plan import RankedResult
 
-        for profile in (None, "1"):
-            with self.subTest(profile=profile), sdk_profile(profile):
-                st, conn, _, _ = make(options={"reranker": {"kind": "webApi"}})
-                st._hooks.pop("fabric_engine_factory")
-                with patch.dict(st.opts["reranker"], kind="feature"):
-                    idx = st.search_index()
-                config = idx.semantic_search.configurations[0]
-                config.name = idx.semantic_search.default_configuration_name = "stored-semantic"
-                conn.registry.append({"kind": "index", "name": idx.name, "definition": idx.to_json(),
-                                      "etag": "fixture", "deleted": False})
-                result = lambda *a, **kw: RankedResult(
-                    hits=[{"id": "c1", "score": 1.0}], docs={"c1": {
-                        st.names["parent_field"]: "a1", st.names["text_field"]: "billing", st.field_of["headline"]: "Billing"}})
-                with (patch("fabric_search._search_client.KustoConnection", return_value=conn),
-                      patch.object(st, "_reranker_params", wraps=st._reranker_params) as generated,
-                      patch.object(EventhouseEngine, "search", side_effect=result) as retrieval):
-                    for call in range(2):
-                        if profile is None:
-                            with self.assertRaises(PreviewFeatureNotAvailable) as denied:
-                                st.search("billing", mode="keyword")
-                            self.assertEqual(denied.exception.feature, "semantic_reranking")
-                        else:
-                            hits = st.search("billing", mode="keyword")
-                            self.assertEqual(hits[0]["Article ID"], "a1")
-                            self.assertIsNotNone(hits[0]["reranker_score"])
-                            self.assertEqual(retrieval.call_args.args[0].semantic.name, "stored-semantic")
-                        self.assertIsNotNone(st._client)
-                        self.assertEqual(len(conn.queries), call + 1)
-                    generated.assert_not_called()
-                    self.assertEqual(retrieval.call_count, 2 if profile == "1" else 0)
+        st, conn, _, _ = make(options={"reranker": {"kind": "webApi"}})
+        st._hooks.pop("fabric_engine_factory")
+        with patch.dict(st.opts["reranker"], kind="feature"):
+            idx = st.search_index()
+        config = idx.semantic_search.configurations[0]
+        config.name = idx.semantic_search.default_configuration_name = "stored-semantic"
+        conn.registry.append({"kind": "index", "name": idx.name, "definition": idx.to_json(),
+                              "etag": "fixture", "deleted": False})
+        result = lambda *a, **kw: RankedResult(
+            hits=[{"id": "c1", "score": 1.0}], docs={"c1": {
+                st.names["parent_field"]: "a1", st.names["text_field"]: "billing", st.field_of["headline"]: "Billing"}})
+        with (patch("fabric_search._search_client.KustoConnection", return_value=conn),
+              patch.object(st, "_reranker_params", wraps=st._reranker_params) as generated,
+              patch.object(EventhouseEngine, "search", side_effect=result) as retrieval):
+            for call in range(2):
+                hits = st.search("billing", mode="keyword")
+                self.assertEqual(hits[0]["Article ID"], "a1")
+                self.assertIsNotNone(hits[0]["reranker_score"])
+                self.assertEqual(retrieval.call_args.args[0].semantic.name, "stored-semantic")
+                self.assertIsNotNone(st._client)
+                self.assertEqual(len(conn.queries), call + 1)
+            generated.assert_not_called()
+            self.assertEqual(retrieval.call_count, 2)
 
     def test_direct_metadata_denial_precedes_facade_configuration(self):
         from unittest.mock import Mock, patch
@@ -182,91 +173,66 @@ class TestBuildAndSearch(unittest.TestCase):
         from fabric_search._query.ai import SemanticReranker
         from fabric_search._engines.engine import EventhouseEngine
 
-        for profile in (None, "1"):
-            with self.subTest(profile=profile), sdk_profile(profile):
-                st, _, _, _ = make(options={"reranker": {"kind": "webApi"}})
-                st._hooks.pop("fabric_engine_factory")
-                conn = Mock()
-                conn.query.side_effect = ClientAuthenticationError("registry denied", status_code=403)
-                with (patch("fabric_search._search_client.KustoConnection", return_value=conn),
-                      patch.object(EventhouseEngine, "search") as retrieval,
-                      patch.object(SemanticReranker, "check_config") as classify):
-                    for _ in range(2):
-                        with self.assertRaisesRegex(ClientAuthenticationError, "registry denied"):
-                            st.search("billing", mode="keyword")
-                    self.assertEqual(conn.query.call_count, 2)
-                    self.assertTrue(all('kind == "index"' in call.args[0] for call in conn.query.call_args_list))
-                    classify.assert_not_called()
-                    retrieval.assert_not_called()
+        st, _, _, _ = make(options={"reranker": {"kind": "webApi"}})
+        st._hooks.pop("fabric_engine_factory")
+        conn = Mock()
+        conn.query.side_effect = ClientAuthenticationError("registry denied", status_code=403)
+        with (patch("fabric_search._search_client.KustoConnection", return_value=conn),
+              patch.object(EventhouseEngine, "search") as retrieval,
+              patch.object(SemanticReranker, "check_config") as classify):
+            for _ in range(2):
+                with self.assertRaisesRegex(ClientAuthenticationError, "registry denied"):
+                    st.search("billing", mode="keyword")
+            self.assertEqual(conn.query.call_count, 2)
+            self.assertTrue(all('kind == "index"' in call.args[0] for call in conn.query.call_args_list))
+            classify.assert_not_called()
+            retrieval.assert_not_called()
 
-    def test_generated_missing_semantic_configuration_precedes_preview(self):
+    def test_generated_missing_semantic_configuration_is_rejected_first(self):
         from unittest.mock import Mock
 
-        for profile in (None, "1"):
-            with self.subTest(profile=profile), sdk_profile(profile):
-                st, conn, _, _ = make()
-                factory = Mock(wraps=st._hooks["fabric_engine_factory"])
-                st._hooks["fabric_engine_factory"] = factory
-                with self.assertRaisesRegex(ValueError, "needs a semantic configuration") as denied:
-                    st.search("billing", mode="keyword", semantic_configuration_name="absent")
-                self.assertNotIn(PREVIEW_ENV, str(denied.exception))
-                factory.assert_not_called()
-                self.assertEqual((conn.cmds, conn.queries), ([], []))
+        st, conn, _, _ = make()
+        factory = Mock(wraps=st._hooks["fabric_engine_factory"])
+        st._hooks["fabric_engine_factory"] = factory
+        with self.assertRaisesRegex(ValueError, "needs a semantic configuration"):
+            st.search("billing", mode="keyword", semantic_configuration_name="absent")
+        factory.assert_not_called()
+        self.assertEqual((conn.cmds, conn.queries), ([], []))
 
     def test_unbound_local_keyword_does_not_validate_unused_reranker(self):
         from unittest.mock import Mock
 
-        for profile in (None, "1"):
-            with self.subTest(profile=profile), sdk_profile(profile):
-                st, conn, _, _ = make(options={"chunking": {"enabled": False}, "reranker": {"kind": "webApi"}})
-                factory = Mock(side_effect=lambda idx: LocalEngine(idx, [{
-                    idx.key_field.name: "a1", st.names["text_field"]: "billing"}]))
-                st._hooks["fabric_engine_factory"] = factory
-                for _ in range(2):
-                    hits = st.search("billing", mode="keyword", semantic=False, select=["Article ID"])
-                    self.assertEqual([hit["Article ID"] for hit in hits], ["a1"])
-                    with self.assertRaisesRegex(ValueError, "needs (reranker\\.)?url") as denied:
-                        st.search("billing", mode="keyword")
-                    self.assertNotIn(PREVIEW_ENV, str(denied.exception))
-                factory.assert_called_once()
-                with self.assertRaisesRegex(ValueError, "needs (reranker\\.)?url"):
-                    st.search_index()
-                if profile == "1":
-                    with self.assertRaisesRegex(ValueError, "needs (reranker\\.)?url"):
-                        st.build()
-                self.assertEqual((conn.cmds, conn.queries), ([], []))
+        st, conn, _, _ = make(options={"chunking": {"enabled": False}, "reranker": {"kind": "webApi"}})
+        factory = Mock(side_effect=lambda idx: LocalEngine(idx, [{
+            idx.key_field.name: "a1", st.names["text_field"]: "billing"}]))
+        st._hooks["fabric_engine_factory"] = factory
+        for _ in range(2):
+            hits = st.search("billing", mode="keyword", semantic=False, select=["Article ID"])
+            self.assertEqual([hit["Article ID"] for hit in hits], ["a1"])
+            with self.assertRaisesRegex(ValueError, "needs (reranker\\.)?url"):
+                st.search("billing", mode="keyword")
+        factory.assert_called_once()
+        with self.assertRaisesRegex(ValueError, "needs (reranker\\.)?url"):
+            st.search_index()
+        with self.assertRaisesRegex(ValueError, "needs (reranker\\.)?url"):
+            st.build()
+        self.assertEqual((conn.cmds, conn.queries), ([], []))
 
     def test_unbound_facade_checks_effective_reranker_without_initializing_client(self):
         from unittest.mock import Mock, patch
-        from fabric_search import PreviewFeatureNotAvailable
 
-        for profile in (None, "1"):
-            with self.subTest(profile=profile), sdk_profile(profile):
-                st, conn, _, _ = make(options={"reranker": {"kind": "webApi"}})
-                factory = Mock()
-                st._hooks["fabric_engine_factory"] = factory
-                with (patch.object(st, "column_types") as columns, patch.object(st, "_make_credential") as credential):
-                    with self.assertRaisesRegex(ValueError, r"needs reranker\.url") as denied:
-                        st.search("billing", mode="keyword", semantic=False, query_type="SEMANTIC")
-                    self.assertNotIn(PREVIEW_ENV, str(denied.exception))
-                    if profile is None:
-                        # Explicit simple overrides the facade default, leaving only vectorization gated.
-                        with self.assertRaises(PreviewFeatureNotAvailable) as denied:
-                            st.search("billing", query_type="simple")
-                        self.assertEqual(denied.exception.feature, "vectorizable_text_query")
-                        override = Mock()
-                        st._hooks["reranker"] = override
-                        with self.assertRaises(PreviewFeatureNotAvailable) as denied:
-                            st.search("billing", mode="keyword")
-                        self.assertEqual(denied.exception.feature, "semantic_reranking")
-                        override.assert_not_called()
-                    columns.assert_not_called()
-                    credential.assert_not_called()
-                factory.assert_not_called()
-                self.assertIsNone(st._client)
-                self.assertEqual((conn.cmds, conn.queries), ([], []))
+        st, conn, _, _ = make(options={"reranker": {"kind": "webApi"}})
+        factory = Mock()
+        st._hooks["fabric_engine_factory"] = factory
+        with (patch.object(st, "column_types") as columns, patch.object(st, "_make_credential") as credential):
+            with self.assertRaisesRegex(ValueError, r"needs reranker\.url"):
+                st.search("billing", mode="keyword", semantic=False, query_type="SEMANTIC")
+            columns.assert_not_called()
+            credential.assert_not_called()
+        factory.assert_not_called()
+        self.assertIsNone(st._client)
+        self.assertEqual((conn.cmds, conn.queries), ([], []))
 
-    @sdk_profile("1")
     def test_facade_uses_trusted_override_without_a_builtin_reranker(self):
         from unittest.mock import Mock
 
@@ -280,57 +246,42 @@ class TestBuildAndSearch(unittest.TestCase):
 
     def test_malformed_dormant_reranker_window_uses_bounded_override_default(self):
         from unittest.mock import Mock, patch
-        from fabric_search import PreviewFeatureNotAvailable
 
-        for profile in (None, "1"):
-            for use_override in (False, True):
-                with self.subTest(profile=profile, use_override=use_override), sdk_profile(profile):
-                    override = Mock(side_effect=lambda _, passages: [3] * len(passages))
-                    st, conn, _, _ = make(
-                        options={"chunking": {"enabled": False}, "reranker": {"window": "invalid"}},
-                        reranker=override if use_override else None)
-                    st._hooks["fabric_engine_factory"] = lambda idx: LocalEngine(idx, [
-                        {idx.key_field.name: f"a{i}", st.names["text_field"]: "billing"} for i in range(55)])
-                    query = dict(mode="keyword", top=1, select=["Article ID"])
-                    self.assertTrue(st.search("billing", semantic=False, **query))
-                    engine = st.client._rt.engine
-                    with patch.object(engine, "search", wraps=engine.search) as search:
-                        if not use_override:
-                            with self.assertRaises(TypeError):
-                                st.search("billing", _trusted_reranker_override=True, **query)
-                            with self.assertRaisesRegex(ValueError, "window must be a positive integer") as error:
-                                st.search("billing", **query)
-                            self.assertNotIn(PREVIEW_ENV, str(error.exception))
-                        elif profile is None:
-                            with self.assertRaises(PreviewFeatureNotAvailable) as denied:
-                                st.search("billing", **query)
-                            self.assertEqual(denied.exception.feature, "semantic_reranking")
-                        else:
-                            for cap, expected in ((1000, 50), (7, 7)):
-                                st.client._max_window = cap
-                                self.assertEqual(st.search("billing", **query)[0]["reranker_score"], 3)
-                                self.assertEqual(len(override.call_args.args[1]), expected)
-                                plan = search.call_args.args[0]
-                                self.assertEqual((plan.window, plan.rerank_window, plan.fetch_count), (expected,) * 3)
-                            self.assertEqual(override.call_count, 2)
-                        if not use_override or profile is None:
-                            search.assert_not_called()
-                            override.assert_not_called()
-                    self.assertEqual(engine.index.semantic_configuration(None).fabric_reranker.window, "invalid")
-                    self.assertEqual((conn.cmds, conn.queries), ([], []))
+        for use_override in (False, True):
+            with self.subTest(use_override=use_override):
+                override = Mock(side_effect=lambda _, passages: [3] * len(passages))
+                st, conn, _, _ = make(
+                    options={"chunking": {"enabled": False}, "reranker": {"window": "invalid"}},
+                    reranker=override if use_override else None)
+                st._hooks["fabric_engine_factory"] = lambda idx: LocalEngine(idx, [
+                    {idx.key_field.name: f"a{i}", st.names["text_field"]: "billing"} for i in range(55)])
+                query = dict(mode="keyword", top=1, select=["Article ID"])
+                self.assertTrue(st.search("billing", semantic=False, **query))
+                engine = st.client._rt.engine
+                with patch.object(engine, "search", wraps=engine.search) as search:
+                    if not use_override:
+                        with self.assertRaises(TypeError):
+                            st.search("billing", _trusted_reranker_override=True, **query)
+                        with self.assertRaisesRegex(ValueError, "window must be a positive integer"):
+                            st.search("billing", **query)
+                    else:
+                        for cap, expected in ((1000, 50), (7, 7)):
+                            st.client._max_window = cap
+                            self.assertEqual(st.search("billing", **query)[0]["reranker_score"], 3)
+                            self.assertEqual(len(override.call_args.args[1]), expected)
+                            plan = search.call_args.args[0]
+                            self.assertEqual((plan.window, plan.rerank_window, plan.fetch_count), (expected,) * 3)
+                        self.assertEqual(override.call_count, 2)
+                    if not use_override:
+                        search.assert_not_called()
+                        override.assert_not_called()
+                self.assertEqual(engine.index.semantic_configuration(None).fabric_reranker.window, "invalid")
+                self.assertEqual((conn.cmds, conn.queries), ([], []))
 
-    def test_profile_guards_wrapper_before_lazy_clients_or_workflow_writes(self):
-        from fabric_search import PreviewFeatureNotAvailable
-
-        with sdk_profile():
-            st, conn, embeds, mgr = make()
-        with sdk_profile("1"):
-            for op in (st.build, st.refresh, lambda: st.search("billing")):
-                with self.assertRaises(PreviewFeatureNotAvailable):
-                    op()
-            with self.assertRaisesRegex(PreviewFeatureNotAvailable, "physical table") as denied:
-                st.delete(drop_index_table=True)
-            self.assertNotIn(PREVIEW_ENV, str(denied.exception))
+    def test_physical_table_deletion_is_refused_before_any_command(self):
+        st, conn, embeds, mgr = make()
+        with self.assertRaisesRegex(NotImplementedError, "physical table"):
+            st.delete(drop_index_table=True)
         self.assertIsNone(st._client)
         self.assertEqual((conn.cmds, conn.queries, embeds, mgr.calls), ([], [], [], []))
 
@@ -342,29 +293,24 @@ class TestBuildAndSearch(unittest.TestCase):
                 method()
         self.assertEqual((conn.cmds, conn.ingested), ([], []))
 
-    def test_bound_non_atomic_target_precedes_profile_hint_without_factory_calls(self):
+    def test_bound_non_atomic_target_is_refused_without_factory_calls(self):
         from unittest.mock import Mock
-        from fabric_search import PreviewFeatureNotAvailable, SearchClient
-        from fabric_search._engines.engine import EndpointEngine, EventhouseEngine
+        from fabric_search import FeatureNotSupportedError, SearchClient
+        from fabric_search._engines.engine import EventhouseEngine
 
-        for profile in (None, "1"):
-            with sdk_profile(profile):
-                st, conn, _, _ = make()
-                factory = Mock()
-                st._hooks["fabric_engine_factory"] = factory
-                for engine in (EndpointEngine("https://search.example.com", conn.http, None, None, "test"),
-                               EventhouseEngine(conn)):
-                    with self.subTest(profile=profile, engine=type(engine).__name__), \
-                            SearchClient("memory://", st.names["index"], None, fabric_engine=engine) as client:
-                        st._client = client
-                        for op in (st.build, st.refresh):
-                            with self.assertRaisesRegex(PreviewFeatureNotAvailable, "Only in-process") as denied:
-                                op()
-                            self.assertNotIn(PREVIEW_ENV, str(denied.exception))
-                factory.assert_not_called()
-                self.assertEqual((conn.cmds, conn.queries), ([], []))
+        st, conn, _, _ = make()
+        factory = Mock()
+        st._hooks["fabric_engine_factory"] = factory
+        for engine in (EventhouseEngine(conn), object()):
+            with self.subTest(engine=type(engine).__name__), \
+                    SearchClient("memory://", st.names["index"], None, fabric_engine=engine) as client:
+                st._client = client
+                for op in (st.build, st.refresh):
+                    with self.assertRaisesRegex(FeatureNotSupportedError, "atomically"):
+                        op()
+        factory.assert_not_called()
+        self.assertEqual((conn.cmds, conn.queries), ([], []))
 
-    @sdk_profile("1")
     def test_chunked_build_search_refresh(self):
         data = rows(long=True)
         st, conn, embeds, mgr = make(data, options={"source": {"change_column": "modified_at"},
@@ -404,7 +350,6 @@ class TestBuildAndSearch(unittest.TestCase):
         self.assertEqual(len(embeds), before + 1)                              # only the changed row re-embedded
         self.assertEqual(mgr.calls, ["full", "maintain", "maintain"])
 
-    @sdk_profile("1")
     def test_unchunked_modes_and_select(self):
         st, conn, embeds, mgr = make(options={"chunking": {"enabled": False}, "types": {"year": "Edm.Int32"},
                                               "search": {"semantic": False}})
@@ -438,7 +383,6 @@ class TestBuildAndSearch(unittest.TestCase):
         self.assertEqual(idx.semantic_search.configurations[0].fabric_reranker.kind, "azureOpenAIChat")
         json.dumps(idx.as_dict())
 
-    @sdk_profile("1")
     def test_no_spark_skips_training(self):
         st, *_ = make(options={"chunking": {"enabled": False}})
         st._hooks.pop("vector_manager")
@@ -453,7 +397,6 @@ class TestBuildAndSearch(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "embedding model endpoint"):
             st.search_index()
 
-    @sdk_profile("1")
     def test_delete(self):
         st, conn, *_ = make(options={"chunking": {"enabled": False}})
         st.build()
@@ -465,9 +408,6 @@ class TestOpenByName(unittest.TestCase):
     """SearchTable.open(name): everything else comes from the definition saved by build()."""
 
     def setUp(self):
-        profile = sdk_profile("1")
-        profile.__enter__()
-        self.addCleanup(profile.__exit__, None, None, None)
         self.data = rows()
         self.engine = {}
 
@@ -596,9 +536,6 @@ class TestEmbeddingReuse(unittest.TestCase):
     """Rebuilds embed only text that changed; model changes re-embed everything."""
 
     def setUp(self):
-        profile = sdk_profile("1")
-        profile.__enter__()
-        self.addCleanup(profile.__exit__, None, None, None)
         self.data = rows(long=True)
         self.st, self.conn, self.embeds, self.mgr = make(self.data, options={"chunking": {"max_chars": 200, "overlap": 20}})
         self.conn.handler = cache_backed(self.conn)
@@ -758,7 +695,6 @@ class TestAliases(unittest.TestCase):
                     fabric_embedder=lambda t, sk: [hashing_vectorizer(x) for x in t], vectorizer=hashing_vectorizer,
                     vector_manager=self.mgr)
 
-    @sdk_profile("1")
     def test_full_alias_build_and_search(self):
         st = SearchTable(alias="SupportArticles", aliases_file=self.path, **self.hooks())
         self.assertEqual((st.table, st.key, st.text, st.endpoint, st.database),
@@ -777,7 +713,6 @@ class TestAliases(unittest.TestCase):
         self.assertEqual((st.columns, st.opts["search"]["top"]), ([], 2))                 # explicit args win
         self.assertEqual(set(SearchTable.aliases()), {"SupportArticles", "ArticlesShort"})
 
-    @sdk_profile("1")
     def test_short_alias_opens_saved_definition(self):
         SearchTable(alias="SupportArticles", aliases_file=self.path, **self.hooks()).build()
         st = SearchTable(alias="ArticlesShort", aliases_file=self.path, **self.hooks())
@@ -904,7 +839,6 @@ class TestEnvironment(unittest.TestCase):
         self.assertEqual((st.opts["source"]["change_column"], st.opts["search"]["top"]), ("modified_at", 3))
         self.assertFalse(st.opts["chunking"]["enabled"])                          # file options kept
 
-    @sdk_profile("1")
     def test_second_index_on_the_same_table(self):
         os.environ.update(FVS_EVENTHOUSE=EH, FVS_DATABASE=DB)
         a = SearchTable(alias="SupportArticles", **self.hooks())
@@ -947,7 +881,6 @@ class TestEnvironment(unittest.TestCase):
         finally:
             os.chdir(cwd)
 
-    @sdk_profile("1")
     def test_env_file_variable_and_open_uses_caller_identity(self):
         env = os.path.join(self.dir, "auto.env")
         with open(env, "w") as fh:
@@ -1010,7 +943,7 @@ class TestReviewRound2(unittest.TestCase):
         from fabric_search._simple import load_env_file
         for line in ("HTTPS_PROXY=http://attacker:8080", "https_proxy=http://a", "SSL_CERT_FILE=/x.pem",
                      "REQUESTS_CA_BUNDLE=/x.pem", "AZURE_CLIENT_SECRET=s", "PYTHONPATH=/x", "LD_PRELOAD=/x.so",
-                     "FVS_ENV_FILE=/other.env", "SOME_VAR=1", PREVIEW_ENV + "=1"):
+                     "FVS_ENV_FILE=/other.env", "SOME_VAR=1"):
             before = os.environ.get(line.split("=")[0])
             with self.assertRaises(ValueError, msg=line):
                 load_env_file(self.env_file(line + "\n"))
@@ -1069,7 +1002,6 @@ class TestReviewRound2(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "source.where"):
             SearchTable(alias="SupportArticles", **self.hooks())
 
-    @sdk_profile("1")
     def test_build_refuses_an_index_of_another_environment(self):
         os.environ.update(FVS_EVENTHOUSE=EH, FVS_DATABASE=DB, FVS_ENV="dev")
         SearchTable(alias="SupportArticles", **self.hooks()).build()
@@ -1079,7 +1011,6 @@ class TestReviewRound2(unittest.TestCase):
         os.environ["FVS_INDEX_SUFFIX"] = "test"
         SearchTable(alias="SupportArticles", **self.hooks()).build()     # its own index name
 
-    @sdk_profile("1")
     def test_only_the_first_concurrent_build_proceeds(self):
         import datetime as dt
         from fabric_search._simple import CLAIM_KIND

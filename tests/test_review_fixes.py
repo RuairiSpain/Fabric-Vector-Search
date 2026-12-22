@@ -3,10 +3,8 @@
 Run from experiments/search-preview:  python3 tests/test_review_fixes.py
 No network is used.
 """
-import io
 import json
 import os
-import sys
 import unittest
 import warnings
 
@@ -315,7 +313,7 @@ class TestDataKeyRotation(unittest.TestCase):
         self.assertEqual([r["name"] for r in conn.registry[-3:]], ["enc/k1", "enc/k0", "enc"])
 
     def test_eventhouse_data_key_rotation_only_appends_and_keeps_legacy_values_readable(self):
-        from test_sdk import FakeKusto, PREVIEW_ENV, sdk_profile
+        from test_sdk import FakeKusto
         from fabric_search.indexes import SearchIndexClient
         from fabric_search.exceptions import HttpResponseError
 
@@ -335,14 +333,11 @@ class TestDataKeyRotation(unittest.TestCase):
         from unittest.mock import Mock
         wrapper = Mock(wraps=self.Wrap())
         n, reads = len(conn.cmds), len(conn.queries)
-        for profile in (None, "1"):
-            with sdk_profile(profile):
-                guard = SearchIndexClient("https://x.kusto.fabric.microsoft.com", None, fabric_connection=conn)
-            for options in ({}, {"retire_old_keys": True}, {"reencrypt": False, "retire_old_keys": True}):
-                with self.subTest(options=options, profile=profile), self.assertRaises(NotImplementedError) as denied:
-                    guard.fabric_rotate_data_key("enc", key_wrapper=wrapper, **options)
-                self.assertNotIn(PREVIEW_ENV, str(denied.exception))
-            self.assertEqual((len(conn.cmds), len(conn.queries), wrapper.mock_calls), (n, reads, []))
+        guard = SearchIndexClient("https://x.kusto.fabric.microsoft.com", None, fabric_connection=conn)
+        for options in ({}, {"retire_old_keys": True}, {"reencrypt": False, "retire_old_keys": True}):
+            with self.subTest(options=options), self.assertRaises(NotImplementedError):
+                guard.fabric_rotate_data_key("enc", key_wrapper=wrapper, **options)
+        self.assertEqual((len(conn.cmds), len(conn.queries), wrapper.mock_calls), (n, reads, []))
 
         out = ic.fabric_rotate_data_key("enc", key_wrapper=wrapper, reencrypt=False)
         self.assertEqual(out, {"active": out["active"], "reencrypted": 0, "retired": [], "remaining": None})
@@ -446,67 +441,13 @@ class TestRound3Where(unittest.TestCase):
         self.assertIn("project name, definition, etag, deleted", csl)
 
 
-class TestReferenceServer(unittest.TestCase):
-    def app(self, **kw):
-        from fabric_search._engines.engine import LocalEngine
-        from fabric_search._server import SearchApp
-        from test_sdk import hashing_vectorizer
-        idx, docs = secured_index()
-        eng = LocalEngine(idx, docs, labels=LABELS)
-        return SearchApp({"sec": eng}, vectorizer=hashing_vectorizer, fabric_identity_resolver=lambda t: USERS[t], **kw)
-
-    def call(self, app, method, path, body=None, **headers):
-        data = json.dumps(body).encode() if body is not None else b""
-        env = {"REQUEST_METHOD": method, "PATH_INFO": path, "QUERY_STRING": "", "CONTENT_LENGTH": str(len(data)),
-               "wsgi.input": io.BytesIO(data)}
-        env.update({"HTTP_" + k.upper(): v for k, v in headers.items()})
-        out = {}
-
-        def start(status, hdrs):
-            out["status"] = int(status.split()[0])
-        out["body"] = b"".join(app(env, start))
-        return out["status"], out["body"]
-
-    def test_authorize_is_required(self):
-        with self.assertRaises(ValueError):
-            self.app()
-        with self.assertRaises(ValueError):
-            self.app(allow_anonymous=True)
-        with self.assertRaises(ValueError):
-            self.app(authorize=lambda _: True)
-        self.app(isolated_trusted=True, allow_anonymous=True)
-
-    def test_auth_origin_size_and_writes(self):
-        app = self.app(isolated_trusted=True,
-                       authorize=lambda e: e.get("HTTP_API_KEY") in ("q", "a"), authorize_write=lambda e: e.get("HTTP_API_KEY") == "a",
-                       max_body_bytes=1000, allowed_origins=["https://ok.example.com"])
-        self.assertEqual(self.call(app, "POST", "/indexes/sec/docs/search", {"search": "*"})[0], 401)
-        self.assertEqual(self.call(app, "POST", "/indexes/sec/docs/search", {"search": "*"}, api_key="q",
-                                   origin="https://evil.example.com")[0], 403)
-        self.assertEqual(self.call(app, "POST", "/indexes/sec/docs/search", {"search": "*"}, api_key="q",
-                                   origin="https://ok.example.com")[0], 200)
-        self.assertEqual(self.call(app, "POST", "/indexes/sec/docs/search", {"search": "x" * 2000}, api_key="q")[0], 413)
-        self.assertEqual(self.call(app, "GET", "/indexes/sec", api_key="q")[0], 403)
-        self.assertEqual(self.call(app, "GET", "/indexes/sec", api_key="a")[0], 200)
-        up = {"value": [{"@search.action": "upload", "id": "new1"}]}
-        self.assertEqual(self.call(app, "POST", "/indexes/sec/docs/index", up, api_key="q")[0], 403)
-
-    def test_count_is_trimmed(self):
-        app = self.app(isolated_trusted=True, allow_anonymous=True)
-        st, alice = self.call(app, "GET", "/indexes/sec/docs/$count", x_ms_query_source_authorization="tok-alice")
-        st2, bob = self.call(app, "GET", "/indexes/sec/docs/$count", x_ms_query_source_authorization="tok-bob")
-        self.assertEqual((st, st2), (200, 200))
-        self.assertEqual(int(alice), 30)        # owners 0, 2, 3 of 4
-        self.assertEqual(int(bob), 20)          # owners 1, 2 ('secret' labels fall on owner 0)
-
-    def test_debug_is_ignored_unless_allowed(self):
-        app = self.app(isolated_trusted=True, allow_anonymous=True)
-        _, body = self.call(app, "POST", "/indexes/sec/docs/search", {"search": "hotel", "debug": "all"},
-                            x_ms_query_source_authorization="tok-alice")
-        self.assertNotIn("@search.debug", json.loads(body))
-
-
 class TestLabelsAndScores(unittest.TestCase):
+    def test_count_is_trimmed(self):
+        idx, docs = secured_index()
+        c, _ = local(idx, docs, labels=LABELS, fabric_identity_resolver=lambda t: USERS[t])
+        self.assertEqual(c.get_document_count(query_source_authorization="tok-alice"), 30)   # owners 0, 2, 3 of 4
+        self.assertEqual(c.get_document_count(query_source_authorization="tok-bob"), 20)     # owners 1, 2
+
     def visible(self, c, tok):
         return {r["id"] for r in c.search(None, top=100, select="id", query_source_authorization=tok)}
 

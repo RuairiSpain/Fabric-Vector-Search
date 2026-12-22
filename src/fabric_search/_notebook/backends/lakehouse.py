@@ -13,7 +13,6 @@ Keyword side  a BM25 inverted index kept in two Delta tables next to the source:
 from __future__ import annotations
 
 import json
-import re
 from datetime import datetime, timezone
 from typing import Optional, Sequence
 

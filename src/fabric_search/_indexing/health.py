@@ -14,13 +14,13 @@ decide_reindex() turns those into one action using ReindexPolicy thresholds.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import List, Optional
 
 import numpy as np
 
 from .config import ReindexPolicy
-from .ivf import IVFSearcher, exact_search, recall_at_k, autotune_nprobe
+from .ivf import IVFSearcher, exact_search, recall_at_k
 from .state import IndexState, utcnow
 from .trainer import assign, quantization_mse
 
@@ -173,7 +173,6 @@ def decide_reindex(report: HealthReport, policy: ReindexPolicy, state: IndexStat
     if report.recall is not None and not recall_low and report.recall < policy.recall_warn:
         warnings.append(f"recall={report.recall:.3f} past warning level {policy.recall_warn}")
 
-    new_nprobe = None
     if recall_low:
         if not reasons and drift_ok and policy.allow_nprobe_autotune and nprobe_tuner is not None:
             p, r = nprobe_tuner(policy.recall_min)

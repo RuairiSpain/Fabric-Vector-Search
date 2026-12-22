@@ -7,7 +7,7 @@ event loop and gets the same per-call latency. Native asyncio I/O is on the road
 from __future__ import annotations
 
 import asyncio
-from typing import Any, AsyncIterator, List, Optional
+from typing import AsyncIterator, List, Optional
 
 from .._search_client import SearchClient as _SyncSearchClient
 from .._search_client import SearchItemPaged

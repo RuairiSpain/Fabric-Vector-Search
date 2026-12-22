@@ -6,7 +6,6 @@ fake onnxruntime session; the web API reranker runs against a fake transport.
 """
 import json
 import os
-import sys
 import threading
 import time
 import unittest
@@ -284,13 +283,11 @@ class TestEndToEnd(unittest.TestCase):
         cls.docs, cls.centers = make_docs()
 
     def client(self, params):
-        from test_sdk import sdk_profile
         idx = make_index()
         idx.semantic_search.configurations[0].fabric_reranker = params
         eng = LocalEngine(idx, self.docs)
-        with sdk_profile("1"):
-            return SearchClient("memory://", idx.name, None, fabric_engine=eng, vectorizer=hashing_vectorizer,
-                                page_size=10)
+        return SearchClient("memory://", idx.name, None, fabric_engine=eng, vectorizer=hashing_vectorizer,
+                            page_size=10)
 
     def run_query(self, client):
         r = client.search("alpha bravo", query_type="semantic", semantic_configuration_name="sem",
@@ -313,12 +310,10 @@ class TestEndToEnd(unittest.TestCase):
         self.assertEqual(len(res), 10)
 
     def test_reranker_object_as_override(self):
-        from test_sdk import sdk_profile
         idx = make_index()
         eng = LocalEngine(idx, self.docs)
-        with sdk_profile("1"):
-            c = SearchClient("memory://", idx.name, None, fabric_engine=eng, vectorizer=hashing_vectorizer,
-                             reranker=CachedReranker(FeatureReranker()), page_size=10)
+        c = SearchClient("memory://", idx.name, None, fabric_engine=eng, vectorizer=hashing_vectorizer,
+                         reranker=CachedReranker(FeatureReranker()), page_size=10)
         a, _ = self.run_query(c)
         b, _ = self.run_query(c)
         self.assertEqual([x["id"] for x in a], [x["id"] for x in b])

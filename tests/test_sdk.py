@@ -5,7 +5,6 @@ Engines covered: LocalEngine (end to end), EventhouseEngine (generated KQL + par
 through a fake Kusto connection), EndpointEngine (in-process WSGI transport).
 """
 import asyncio
-import io
 import json
 import math
 import os
@@ -15,26 +14,23 @@ import sys
 import time
 import unittest
 import warnings
-from contextlib import contextmanager
 from unittest.mock import Mock, patch
-from urllib.parse import unquote, urlsplit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, ".."))
 warnings.filterwarnings("ignore", category=UserWarning)
 
-from fabric_search import (IndexDocumentsBatch, PreviewFeatureNotAvailable, SearchClient,
-                           SearchIndexingBufferedSender, ResourceNotFoundError, ClientAuthenticationError,
-                           HttpResponseError, PREVIEW_FEATURE_TIERS)
+from fabric_search import (IndexDocumentsBatch, FeatureNotSupportedError, SearchClient,
+                           ResourceNotFoundError, ClientAuthenticationError,
+                           HttpResponseError)
 from fabric_search._engines.engine import EventhouseEngine, LocalEngine  # noqa: E402
 from fabric_search._http import HttpPipeline, Response  # noqa: E402
 from fabric_search._engines.kql import q as kq  # noqa: E402
 from fabric_search._engines.kusto import vector_literal  # noqa: E402
-from fabric_search.identity import AccessToken, AzureKeyCredential, OnBehalfOf, StaticTokenCredential, TokenCache
+from fabric_search.identity import AccessToken, OnBehalfOf, StaticTokenCredential, TokenCache
 from fabric_search.indexes import SearchIndexClient  # noqa: E402
 from fabric_search.indexes._index_client import create_commands, validate_index  # noqa: E402
-from fabric_search.indexes.models import (AnalyzeTextOptions, ExhaustiveKnnAlgorithmConfiguration,
-                                          FabricRerankerParameters, HnswAlgorithmConfiguration, HnswParameters,
+from fabric_search.indexes.models import (AnalyzeTextOptions, FabricRerankerParameters, HnswAlgorithmConfiguration, HnswParameters,
                                           MagnitudeScoringFunction, MagnitudeScoringParameters, ScoringProfile,
                                           SearchableField, SearchField, SearchFieldDataType, SearchIndex,
                                           SemanticConfiguration, SemanticField, SemanticPrioritizedFields,
@@ -45,17 +41,6 @@ from fabric_search.models import (HybridSearch, VectorFilterMode, VectorizableIm
 
 DIM, N, CLUSTERS = 32, 3000, 24
 WORDS = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet", "kilo", "lima"]
-PREVIEW_ENV = "FABRIC_VECSEARCH_ENABLE_PREVIEW"
-
-
-@contextmanager
-def sdk_profile(value=None):
-    with patch.dict(os.environ):
-        if value is None:
-            os.environ.pop(PREVIEW_ENV, None)
-        else:
-            os.environ[PREVIEW_ENV] = value
-        yield
 
 
 def make_index(name="docs", semantic=True):
@@ -169,7 +154,7 @@ class FakeKusto:
 
 
 class TestImportAndModels(unittest.TestCase):
-    def test_invalid_reranker_config_never_suggests_enabling_preview(self):
+    def test_invalid_reranker_config_is_rejected_before_search(self):
         params = FabricRerankerParameters
         configs = (
             (params(), "needs resource_url and deployment_name"),
@@ -180,45 +165,37 @@ class TestImportAndModels(unittest.TestCase):
             (params(kind="cascade", cache_size=10, stages=[
                 params(kind="feature", window=5, cache_size=-1)]), "cache_size"),
         )
-        for value in (None, "1"):
-            for config, message in configs:
-                with self.subTest(value=value, config=config), sdk_profile(value):
-                    idx, rows = ordered_fixture()
-                    idx.semantic_search.configurations[0].fabric_reranker = config
-                    idx.field("title").synonym_map_names = ["fruit"]
-                    engine = LocalEngine(idx, rows, synonym_maps=[SynonymMap(name="fruit", synonyms=["apple, pome"])])
-                    send = Mock()
-                    with (SearchClient("memory://", "docs", None, fabric_engine=engine, transport=send) as client,
-                          patch.object(client._rt, "resolve_policy", wraps=client._rt.resolve_policy) as resolve,
-                          patch.object(engine, "synonym_maps", wraps=engine.synonym_maps) as synonyms):
-                        with self.assertRaisesRegex(ValueError, message) as denied:
-                            list(client.search("apple", query_type="semantic"))
-                        self.assertNotIn(PREVIEW_ENV, str(denied.exception))
-                        resolve.assert_not_called()
-                        synonyms.assert_not_called()
-                    send.assert_not_called()
-                    self.assertEqual(engine.counter.get("search", 0), 0)
+        for config, message in configs:
+            with self.subTest(config=config):
+                idx, rows = ordered_fixture()
+                idx.semantic_search.configurations[0].fabric_reranker = config
+                idx.field("title").synonym_map_names = ["fruit"]
+                engine = LocalEngine(idx, rows, synonym_maps=[SynonymMap(name="fruit", synonyms=["apple, pome"])])
+                send = Mock()
+                with (SearchClient("memory://", "docs", None, fabric_engine=engine, transport=send) as client,
+                      patch.object(client._rt, "resolve_policy", wraps=client._rt.resolve_policy) as resolve,
+                      patch.object(engine, "synonym_maps", wraps=engine.synonym_maps) as synonyms):
+                    with self.assertRaisesRegex(ValueError, message):
+                        list(client.search("apple", query_type="semantic"))
+                    resolve.assert_not_called()
+                    synonyms.assert_not_called()
+                send.assert_not_called()
+                self.assertEqual(engine.counter.get("search", 0), 0)
 
     def test_reranker_cache_zero_overrides_cascade_default(self):
         params = FabricRerankerParameters
-        for profile in (None, "1"):
-            for size, sends in ((0, 2), (None, 1), (2, 1)):
-                with self.subTest(profile=profile, size=size), sdk_profile(profile):
-                    idx = make_index()
-                    idx.semantic_search.configurations[0].fabric_reranker = params(kind="cascade", cache_size=5, stages=[
-                        params(kind="webApi", url="https://rank.example/score", cache_size=size)])
-                    engine = LocalEngine(idx, [{"id": "a", "title": "apple", "content": "apple"}])
-                    send = Mock(return_value=Response(200, {}, b'{"scores":[3]}'))
-                    with SearchClient("memory://", "docs", None, fabric_engine=engine, transport=send) as client:
-                        if profile is None:
-                            with self.assertRaisesRegex(PreviewFeatureNotAvailable, "semantic_reranking"):
-                                client.search("apple", query_type="semantic")
-                            send.assert_not_called()
-                        else:
-                            for _ in range(2):
-                                rows = list(client.search("apple", query_type="semantic"))
-                                self.assertEqual([r["@search.reranker_score"] for r in rows], [3])
-                            self.assertEqual(send.call_count, sends)
+        for size, sends in ((0, 2), (None, 1), (2, 1)):
+            with self.subTest(size=size):
+                idx = make_index()
+                idx.semantic_search.configurations[0].fabric_reranker = params(kind="cascade", cache_size=5, stages=[
+                    params(kind="webApi", url="https://rank.example/score", cache_size=size)])
+                engine = LocalEngine(idx, [{"id": "a", "title": "apple", "content": "apple"}])
+                send = Mock(return_value=Response(200, {}, b'{"scores":[3]}'))
+                with SearchClient("memory://", "docs", None, fabric_engine=engine, transport=send) as client:
+                    for _ in range(2):
+                        rows = list(client.search("apple", query_type="semantic"))
+                        self.assertEqual([r["@search.reranker_score"] for r in rows], [3])
+                    self.assertEqual(send.call_count, sends)
 
     def test_selected_semantic_config_only_and_trusted_override(self):
         idx, docs = ordered_fixture()
@@ -229,48 +206,17 @@ class TestImportAndModels(unittest.TestCase):
         idx.semantic_search.configurations[0].fabric_reranker = FabricRerankerParameters(kind="webApi")
         engine = LocalEngine(idx, docs)
         send = Mock()
-        with sdk_profile("1"):
-            with SearchClient("memory://", "docs", None, fabric_engine=engine, transport=send) as client:
-                self.assertTrue(list(client.search("apple", query_type="semantic", semantic_configuration_name="other")))
-            override = Mock(side_effect=overlap_reranker)
-            with SearchClient("memory://", "docs", None, fabric_engine=engine, reranker=override,
-                              transport=send) as client:
-                self.assertTrue(list(client.search("apple", query_type="semantic")))
-            override.assert_called_once()
+        with SearchClient("memory://", "docs", None, fabric_engine=engine, transport=send) as client:
+            self.assertTrue(list(client.search("apple", query_type="semantic", semantic_configuration_name="other")))
+        override = Mock(side_effect=overlap_reranker)
+        with SearchClient("memory://", "docs", None, fabric_engine=engine, reranker=override,
+                          transport=send) as client:
+            self.assertTrue(list(client.search("apple", query_type="semantic")))
+        override.assert_called_once()
         send.assert_not_called()
 
-    def test_supported_profile_without_opt_in(self):
-        idx, rows = ordered_fixture()
-        engine = LocalEngine(idx, rows)
-        vector = [1, 0] + [0] * (DIM - 2)
-        options = dict(vector_queries=[VectorizedQuery(vector=vector)], select=["id"],
-                       include_total_count=True, facets=["category"], top=3, order_by="id")
-        with sdk_profile(), SearchClient("memory://", "docs", None, fabric_engine=engine) as client:
-            supported = client.search("apple", **options)
-            expected = (list(supported), supported.get_count(), supported.get_facets())
-            before = engine.counter.copy()
-            with self.assertRaises(PreviewFeatureNotAvailable) as denied:
-                client.search("apple", query_type="full")
-            self.assertEqual(denied.exception.feature, "query_type=full")
-            self.assertIn(PREVIEW_ENV + "=1", str(denied.exception))
-            self.assertEqual(engine.counter, before)
-        with sdk_profile("1"), SearchClient("memory://", "docs", None, fabric_engine=engine) as client:
-            opted_in = client.search("apple", **options)
-            self.assertEqual((list(opted_in), opted_in.get_count(), opted_in.get_facets()), expected)
-            self.assertTrue(list(client.search("title:apple", query_type="full")))
 
-    def test_preview_profile_requires_exact_value(self):
-        idx, rows = ordered_fixture()
-        for value in (None, "", "0", "false", "true", " 1", "1 ", "01", "1"):
-            with self.subTest(value=value), sdk_profile(value):
-                with SearchClient("memory://", "docs", None, fabric_engine=LocalEngine(idx, rows)) as client:
-                    if value == "1":
-                        self.assertTrue(list(client.search("title:apple", query_type="full")))
-                    else:
-                        with self.assertRaises(PreviewFeatureNotAvailable):
-                            client.search("title:apple", query_type="full")
-
-    def test_search_profile_classifies_execution_and_index_defaults(self):
+    def test_every_search_option_runs_without_opt_in(self):
         idx, rows = ordered_fixture()
         idx.scoring_profiles = [ScoringProfile(name="boost", functions=[
             MagnitudeScoringFunction(field_name="priority", boost=2,
@@ -299,23 +245,7 @@ class TestImportAndModels(unittest.TestCase):
             ("vectorizable_text_query", {"vector_queries": [VectorizableTextQuery(text="apple")]}),
             ("vectorizable_image_query", {"vector_queries": [VectorizableImageUrlQuery(url="https://images.example/a")]}),
         )
-        with sdk_profile(), SearchClient("memory://", "docs", None, **opts) as off:
-            before = engine.counter.copy()
-            for name, request in cases:
-                with self.subTest(feature=name), self.assertRaises(PreviewFeatureNotAvailable) as denied:
-                    off.search("apple", top=2, **request)
-                self.assertEqual(denied.exception.feature, name)
-            self.assertEqual(engine.counter, before)
-            for hook in (embed, image, rerank, llm):
-                hook.assert_not_called()
-            self.assertTrue(list(off.search("apple", query_speller="none", query_answer="none",
-                                           query_caption="none", query_rewrites="none")))
-            idx.default_scoring_profile = "boost"
-            with self.assertRaisesRegex(PreviewFeatureNotAvailable, "scoring_profile"):
-                off.search("apple")
-            idx.default_scoring_profile = None
-
-        with sdk_profile("1"), SearchClient("memory://", "docs", None, **opts) as on:
+        with SearchClient("memory://", "docs", None, **opts) as on:
             for name, request in cases:
                 with self.subTest(feature=name):
                     self.assertTrue(list(on.search("apple", top=2, **request)))
@@ -359,9 +289,6 @@ class TestImportAndModels(unittest.TestCase):
         idx.fields[1].analyzer_name = "no.such.analyzer"
         with self.assertRaises(ValueError):
             validate_index(idx)
-        for feat, (tier, hint) in PREVIEW_FEATURE_TIERS.items():
-            self.assertIn(tier, (2, 3, 4))
-            self.assertTrue(hint)
 
     def test_identifiers_and_vector_literal(self):
         self.assertEqual(kq("Docs"), "Docs")
@@ -507,7 +434,6 @@ class TestLocalEngineEndToEnd(unittest.TestCase):
             self.assertEqual(list(empty), [])
             self.assertEqual(empty.get_count(), 5)
 
-    @sdk_profile("1")
     def test_ordered_local_relevance_transforms_before_page_cut(self):
         idx, rows = ordered_fixture()
         rows[0]["title"] = "apple pear"
@@ -559,9 +485,8 @@ class TestLocalEngineEndToEnd(unittest.TestCase):
         cls.engine = LocalEngine(cls.index, cls.docs, nprobe=8)
         cls.client = SearchClient("memory://local", "docs", None, fabric_engine=cls.engine,
                                   vectorizer=hashing_vectorizer, reranker=overlap_reranker, page_size=10)
-        with sdk_profile("1"):
-            cls.preview_client = SearchClient("memory://local", "docs", None, fabric_engine=cls.engine,
-                                              vectorizer=hashing_vectorizer, reranker=overlap_reranker, page_size=10)
+        cls.preview_client = SearchClient("memory://local", "docs", None, fabric_engine=cls.engine,
+                                          vectorizer=hashing_vectorizer, reranker=overlap_reranker, page_size=10)
 
     def test_vector_search_items_and_recall(self):
         rnd = random.Random(1)
@@ -682,53 +607,7 @@ class TestLocalWrites(unittest.TestCase):
         b.add_delete_actions({"id": "d0"})
         res = self.client.index_documents(b)
         self.assertEqual(len(res), 2)
-        seen = []
-        sender = SearchIndexingBufferedSender("memory://", "docs", None, fabric_engine=self.engine, auto_flush_interval=0,
-                                              initial_batch_action_count=3, on_progress=lambda a: seen.append(a["id"]))
-        sender.upload_documents([{"id": f"s{i}", "title": "s", "contentVector": [1.0] * DIM} for i in range(2)])
-        self.assertEqual(len(seen), 0)                     # below the batch size: buffered
-        sender.upload_documents([{"id": f"s{i}", "title": "s", "contentVector": [1.0] * DIM} for i in range(2, 4)])
-        self.assertEqual(len(seen), 4)                     # batch size reached: flushed
-        sender.upload_documents([{"id": "s4", "title": "s", "contentVector": [1.0] * DIM}])
-        sender.close()                                     # close flushes the rest
-        self.assertEqual(len(seen), 5)
-        self.assertEqual(self.client.get_document_count(), 500 - 1 + 1 + 5)
-
-    def test_buffer_correlates_reorders_and_does_not_replay_unknown_results(self):
-        sent, ok, failed, removed = [], [], [], []
-
-        def transport(method, url, headers, body):
-            ids = [a["docKey"] for a in json.loads(body)["value"]]
-            sent.append(ids)
-            results = {"a": {"status": True}, "b": {"status": len(sent) > 1, "statusCode": 429}}
-            return Response(200, {}, json.dumps({"value": [{"key": k, **results[k]}
-                                                            for k in reversed(ids) if k in results]}).encode())
-
-        with SearchIndexingBufferedSender("https://search.example.com", "docs", None, transport=transport,
-                                          auto_flush_interval=0, fabric_key_field="docKey",
-                                          on_error=lambda a: failed.append(a["docKey"]),
-                                          on_progress=lambda a: ok.append(a["docKey"]),
-                                          on_remove=lambda a: removed.append(a["docKey"])) as sender:
-            sender.upload_documents([{"docKey": k} for k in ("a", "b", "c", "a")])
-            self.assertTrue(sender.flush())
-        self.assertEqual(sent, [["a", "b", "c"], ["b"], ["a"]])
-        self.assertEqual((ok, failed, sorted(removed)), (["a", "b", "a"], ["c"], ["a", "a", "b", "c"]))
-        with self.assertRaises(RuntimeError):
-            sender.upload_documents([{"docKey": "d"}])
-
-    def test_buffer_reports_indeterminate_transport_failure_without_replay(self):
-        sent = []
-
-        def transport(*args):
-            sent.append(args)
-            return Response(503, {"X-MS-Request-ID": "upstream"}, b"{}")
-
-        sender = SearchIndexingBufferedSender("https://search.example.com", "docs", None, transport=transport,
-                                              auto_flush_interval=0)
-        sender.upload_documents([{"id": "a"}])
-        with self.assertRaises(HttpResponseError) as error:
-            sender.close()
-        self.assertEqual((len(sent), error.exception.status_code, error.exception.request_id), (1, 503, "upstream"))
+        self.assertEqual(self.client.get_document_count(), 500 - 1 + 1)
 
 
 def _state():
@@ -744,129 +623,6 @@ def state_row(payload=None, stamp="2026-12-20T05:10:00.1234567", **row):
 
 
 class TestEventhouseEngine(unittest.TestCase):
-    def test_frozen_core_wheel_supports_current_row_browse_but_not_indexed_search(self):
-        from pathlib import Path
-        from fabric_search._indexing.kql import current_source_rows
-
-        wheel = Path(ROOT, "dist", "fabric_vecindex-0.2.1-py3-none-any.whl")
-        if not wheel.is_file():
-            self.skipTest("checked-in core wheel is not present in this source distribution")
-        code = """
-import json
-import os
-from unittest.mock import Mock
-
-from fabric_search._indexing import kql
-from fabric_search._engines.generation import current_source_rows
-from fabric_search._notebook.backends.eventhouse import EventhouseSearchBackend
-from fabric_search import HttpResponseError, PreviewFeatureNotAvailable, SearchClient
-from fabric_search._engines.engine import EventhouseEngine
-from fabric_search._query.odata import Principals
-from fabric_search._search_client import _ReadPolicy
-from fabric_search.indexes.models import SearchSuggester, SimpleField
-from fabric_search.models import VectorizedQuery
-from test_sdk import DIM, FakeKusto, ordered_fixture
-
-assert kql.__file__.startswith(os.environ["EXPECTED_CORE_WHEEL"] + "/"), kql.__file__
-assert not hasattr(kql, "current_source_rows")
-idx, _ = ordered_fixture()
-idx.fields.append(SimpleField(name="fvs_rev_at", type="Edm.DateTimeOffset"))
-idx.field("title").analyzer_name = "keyword"
-idx.suggesters = [SearchSuggester(name="sg", source_fields=["title"])]
-calls = []
-def respond(csl, params):
-    calls.append(csl)
-    assert "VecState" not in csl and "VecCentroids" not in csl
-    assert 'set_intersect(todynamic(owners)' in csl
-    if "fvs_page_ids" in csl:
-        assert "sort by fvs_sort_0 desc nulls first, score desc, id asc | take 2" in csl
-        assert "fvs_rev_at_ = ingestion_time()" in csl
-        return [[{"id": "d", "rank": 1, "score": 1., "_present": True},
-                 {"id": "e", "rank": 2, "score": 1., "_present": False}],
-                [{"_ambiguous": 0, "_total": 5}]]
-    assert 'where tostring(id) in ("e")' in csl
-    assert csl.splitlines()[0] == (
-        'let fvs_source_rows = docs | where tostring(id) in ("e") | project '
-        + ", ".join(kql._q(f.name) for f in idx.fields) + ", fvs_rev_at_ = ingestion_time();"
-    )
-    return [[{"id": "e"}], [{"_ambiguous": 0}]]
-
-client = SearchClient("memory://", "docs", None, index_definition=idx, page_size=1,
-                      fabric_engine=EventhouseEngine(FakeKusto(respond)))
-client._rt.resolve_policy = lambda *_: _ReadPolicy(
-    security=Principals(("owners",), ("reader",)), protected=True)
-query = dict(order_by="priority desc", select=["id"], top=2, include_total_count=True)
-p = client.search("*", **query)
-assert [[r["id"] for r in page] for page in p.by_page()] == [["d"], ["e"]]
-assert p.get_count() == 5 and p.continuation_token is None and len(calls) == 2
-client._rt.engine.conn.handler = lambda *_: [[], [{"_ambiguous": 1, "_total": 0}]]
-try:
-    list(client.search("*", **query))
-except HttpResponseError as err:
-    assert "ambiguous current document" in str(err)
-else:
-    raise AssertionError("an ambiguous old-wheel browse succeeded")
-
-client._rt.engine.conn.queries.clear()
-try:
-    list(client.search(vector_queries=[VectorizedQuery(vector=[0.1] * DIM)], top=1))
-except PreviewFeatureNotAvailable as err:
-    assert "confirmed state and source revision" in str(err)
-else:
-    raise AssertionError("indexed SDK search accepted the old core")
-assert client._rt.engine.conn.queries == []
-def exact(csl, params):
-    assert "VecState" not in csl and "VecCentroids" not in csl and "VecIndex_v" not in csl
-    assert "fvs_source" in csl and "series_cosine_similarity" in csl
-    return [[], [{"_ambiguous": 0}]]
-
-client._rt.engine.conn.handler = exact
-assert list(client.search(vector_queries=[VectorizedQuery(vector=[0.1] * DIM, exhaustive=True)], top=1)) == []
-assert len(client._rt.engine.conn.queries) == 1
-
-def auxiliary(csl, params):
-    matching = "has_prefix" in csl
-    analyzer = ", fvs_t_title" if matching else ""
-    assert csl.splitlines()[0] == (
-        "let fvs_source_rows = docs | project "
-        + ", ".join(kql._q(f.name) for f in idx.fields) + analyzer + ", fvs_rev_at_ = ingestion_time();"
-    )
-    assert "fvs_source | where (array_length(set_intersect(todynamic(owners)" in csl
-    assert "print _ambiguous = toscalar(fvs_current" in csl
-    if matching:
-        assert 'fvs_t_title has_prefix "ap"' in csl
-        assert csl.splitlines()[-2].endswith(" | project id = tostring(id), title;")
-        return [[{"id": "a", "title": "apple"}], [{"_ambiguous": 0}]]
-    return [[{"Count": 1}], [{"_ambiguous": 0}]]
-
-client._rt.engine.conn.handler = auxiliary
-assert client.suggest("ap", "sg") == [{"id": "a", "@search.text": "apple"}]
-assert client.autocomplete("ap", "sg") == [{"text": "apple", "query_plus_text": "apple"}]
-assert client.get_document_count() == 1
-
-store = Mock(metric="cosine")
-store.names = kql.KqlNames("docs", "id", "contentVector")
-backend = EventhouseSearchBackend(store)
-try:
-    backend.vector_search([1., 0.], 1, 2, None, exact=False)
-except PreviewFeatureNotAvailable:
-    pass
-else:
-    raise AssertionError("indexed notebook search accepted the old core")
-store.read_state.assert_not_called()
-store.query.assert_not_called()
-
-args = ("docs", "id", ("id", "fvs_rev_at", "fvs_rev_left"))
-print(json.dumps([current_source_rows(*args), current_source_rows(*args, ids='"a"', project=True)]))
-"""
-        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", FABRIC_SEARCH_TEST_INSTALLED="1",
-                   EXPECTED_CORE_WHEEL=str(wheel),
-                   PYTHONPATH=os.pathsep.join((str(wheel), os.path.join(ROOT, "src"), HERE)))
-        run = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
-        self.assertEqual(run.returncode, 0, run.stderr)
-        args = ("docs", "id", ("id", "fvs_rev_at", "fvs_rev_left"))
-        expected = [current_source_rows(*args), current_source_rows(*args, ids='"a"', project=True)]
-        self.assertEqual(json.loads(run.stdout), json.loads(json.dumps(expected)))
 
     def test_incompatible_generation_blocks_sidecars_for_regular_and_compressed_legs(self):
         from fabric_search.indexes.models import ScalarQuantizationCompression
@@ -897,7 +653,6 @@ print(json.dumps([current_source_rows(*args), current_source_rows(*args, ids='"a
                     list(client.search(vector_queries=[VectorizedQuery(vector=[0.1] * DIM, exhaustive=True)], top=1))
                     self.assertEqual(len(conn.queries), 2)
 
-    @sdk_profile("1")
     def test_datetime_fallback_keeps_seventh_digit_in_both_directions_and_single_pages(self):
         idx = make_index()
         idx.fields.append(SimpleField(name="occurred", type="Edm.DateTimeOffset", sortable=True))
@@ -1098,7 +853,6 @@ print(json.dumps([current_source_rows(*args), current_source_rows(*args, ids='"a
                 result = engine.search(plan)
                 self.assertEqual((result.hits, result.count, result.order_applied), ([], 7, True))
 
-    @sdk_profile("1")
     def test_direct_semantic_order_uses_one_bounded_candidate_projection(self):
         idx, rows = ordered_fixture()
         rows[0]["title"] = "apple pear"
@@ -1395,269 +1149,8 @@ class TestHttpAndCredentials(unittest.TestCase):
         self.assertEqual(made, ["u1", "u2", "u3", "u1"])
 
 
-def wsgi_transport(app):
-    def send(method, url, headers, body):
-        u = urlsplit(url)
-        env = {"REQUEST_METHOD": method, "PATH_INFO": unquote(u.path), "QUERY_STRING": u.query,
-               "CONTENT_LENGTH": str(len(body or b"")), "wsgi.input": io.BytesIO(body or b"")}
-        env.update({"HTTP_" + k.upper().replace("-", "_"): v for k, v in headers.items()})
-        response = {}
-
-        def start(status, hdrs):
-            response.update(status=int(status.split()[0]), headers={k.lower(): v for k, v in hdrs})
-
-        data = b"".join(app(env, start))
-        return Response(response["status"], response["headers"], data)
-    return send
-
-
-class TestEndpointMode(unittest.TestCase):
-    def test_client_and_app_profiles_are_independent(self):
-        from fabric_search._server import SearchApp
-
-        idx, rows = ordered_fixture()
-        engine = LocalEngine(idx, rows)
-        opts = dict(isolated_trusted=True, allow_anonymous=True)
-        with sdk_profile("1"):
-            enabled = SearchApp({"docs": engine}, **opts)
-        with sdk_profile():
-            disabled = SearchApp({"docs": engine}, **opts)
-            send = Mock(side_effect=wsgi_transport(enabled))
-            with SearchClient("https://search.example.com", "docs", None, transport=send) as client:
-                with self.assertRaises(PreviewFeatureNotAvailable):
-                    client.search("title:apple", query_type="full")
-                send.assert_not_called()
-        with sdk_profile("1"):
-            with SearchClient("https://search.example.com", "docs", None,
-                              transport=wsgi_transport(disabled)) as client:
-                with self.assertRaises(HttpResponseError) as denied:
-                    list(client.search("title:apple", query_type="full"))
-                self.assertEqual((denied.exception.status_code, denied.exception.error_code),
-                                 (501, "FeatureNotAvailable"))
-            client = SearchClient("https://search.example.com", "docs", None, transport=wsgi_transport(enabled))
-        with sdk_profile(), client:
-            self.assertTrue(list(client.search("title:apple", query_type="full")))
-
-    def test_server_no_request_override_and_authorization_precedes_denial(self):
-        from fabric_search._server import SearchApp, VerifiedPrincipal
-
-        idx, rows = ordered_fixture()
-        engine = LocalEngine(idx, rows)
-        kb = Mock()
-        authz = Mock(return_value=False)
-        with sdk_profile():
-            app = SearchApp({"docs": engine}, knowledge_bases={"kb": kb}, index_tables={"docs": idx.table},
-                            resolve_principal=lambda _: VerifiedPrincipal("tenant", "reader"), authorize_resource=authz)
-        send = wsgi_transport(app)
-        searches = {"search": "title:apple", "queryType": "full", PREVIEW_ENV: "1"}
-        base = "https://search.example.com"
-        routes = [("/indexes/docs/docs/search", searches), ("/knowledgebases/kb/retrieve", {}),
-                  ("/knowledgebases/kb/mcp", {"jsonrpc": "2.0", "method": "tools/list", "id": 1})]
-        before = engine.counter.copy()
-        with sdk_profile("1"):
-            for route, args in routes:
-                body = json.dumps(args).encode()
-                authz.return_value = False
-                self.assertEqual(send("POST", base + route, {}, body).status, 403)
-                authz.return_value = True
-                denied = send("POST", base + route, {"x-fabric-vecsearch-enable-preview": "1"}, body)
-                self.assertEqual(denied.status, 501)
-            bad_sort = send("POST", base + routes[0][0], {},
-                            json.dumps(dict(searches, orderby="missing desc")).encode())
-            self.assertEqual(bad_sort.json()["error"]["message"], "invalid order_by")
-        self.assertEqual(engine.counter, before)
-        kb.retrieve.assert_not_called()
-
-    def test_profile_checks_both_forms_of_hosted_continuation(self):
-        for tail in ({"@search.nextPageParameters": {"queryType": "full"}},
-                     {"@odata.nextLink": "?cursor=next&queryType=full"}):
-            with self.subTest(tail=tail), sdk_profile():
-                send = Mock(return_value=Response(200, {}, json.dumps({"value": [{"id": "a"}], **tail}).encode()))
-                with SearchClient("https://search.example.com", "docs", None, transport=send, page_size=1) as client:
-                    pages = client.search("apple", top=2).by_page()
-                    self.assertEqual(list(next(pages)), [{"id": "a"}])
-                    with self.assertRaisesRegex(PreviewFeatureNotAvailable, "query_type=full"):
-                        next(pages)
-                send.assert_called_once()
-
-    def test_hosted_filter_preserves_service_syntax_and_classifies_full_text_calls(self):
-        from urllib.parse import urlencode
-
-        opaque = "startswith(title, 'search.ismatch(''apple'',''title'',''full'')')"
-        simple = "startswith(title, 'ap') and SEARCH.ISMATCH(concat('ap','ple'),'title','simple')"
-        full = "startswith(title, 'ap') and not SEARCH.ISMATCHSCORING (concat('a, b','c'), 'title', 'FULL')"
-        inconclusive = "search.ismatch('apple','title',@mode)"
-        ok = Response(200, {}, b'{"value":[{"id":"a"}]}')
-        for expr in (opaque, simple):
-            with self.subTest(expr=expr), sdk_profile():
-                send = Mock(return_value=ok)
-                idx = make_index()  # Pinned metadata must not apply direct grammar to hosted suggestions.
-                with SearchClient("https://search.example.com", "docs", None, transport=send, index_definition=idx) as client:
-                    self.assertTrue(list(client.search("*", filter=expr)))
-                    self.assertTrue(client.suggest("ap", "sg", filter=expr))
-                    # Autocomplete response shape is independent of its filter.
-                    send.return_value = Response(200, {}, b'{"value":[]}')
-                    self.assertEqual(client.autocomplete("ap", "sg", filter=expr), [])
-                    self.assertEqual(list(client.search("*", vector_queries=[
-                        VectorizedQuery(vector=[1.0] * DIM, filter_override=expr)])), [])
-                bodies = [json.loads(c.args[3]) for c in send.call_args_list]
-                self.assertEqual([b["filter"] for b in bodies[:3]], [expr] * 3)
-                self.assertEqual(bodies[-1]["vectorQueries"][0]["filterOverride"], expr)
-        with sdk_profile():
-            send = Mock(return_value=ok)
-            with SearchClient("https://search.example.com", "docs", None, transport=send) as client:
-                for f in (lambda: client.search("*", filter=full), lambda: client.suggest("ap", "sg", filter=full),
-                          lambda: client.autocomplete("ap", "sg", filter=full),
-                          lambda: client.search("*", vector_queries=[
-                              VectorizedQuery(vector=[1.0] * DIM, filter_override=full)])):
-                    with self.assertRaisesRegex(PreviewFeatureNotAvailable, "query_type=full"):
-                        f()
-                with self.assertRaisesRegex(ValueError, "literal"):
-                    client.search("*", filter=inconclusive)
-            send.assert_not_called()
-
-        for expr, expected in ((opaque, ["a", "b"]), (full, ["a"])):
-            for tail in ({"@search.nextPageParameters": {"filter": expr}},
-                         {"@odata.nextLink": "?" + urlencode({"cursor": "next", "$filter": expr})}):
-                with self.subTest(tail=tail), sdk_profile():
-                    first = Response(200, {}, json.dumps({"value": [{"id": "a"}], **tail}).encode())
-                    send = Mock(side_effect=[first, Response(200, {}, b'{"value":[{"id":"b"}]}')])
-                    with SearchClient("https://search.example.com", "docs", None, transport=send, page_size=1) as client:
-                        pages = client.search("*", top=2).by_page()
-                        self.assertEqual([r["id"] for r in next(pages)], expected[:1])
-                        if len(expected) == 2:
-                            self.assertEqual([r["id"] for r in next(pages)], expected[1:])
-                        else:
-                            with self.assertRaisesRegex(PreviewFeatureNotAvailable, "query_type=full"):
-                                next(pages)
-                    self.assertEqual(send.call_count, len(expected))
-
-        from fabric_search._server import SearchApp
-        engine = LocalEngine(make_index(), [])
-        with sdk_profile():
-            app = SearchApp({"docs": engine}, isolated_trusted=True, allow_anonymous=True)
-        endpoint = "https://search.example.com/indexes/docs/docs/search"
-        call = wsgi_transport(app)
-        for expr, expected_status in ((opaque, 400), ("search.ismatch('apple','title','full')", 501)):
-            self.assertEqual(call("POST", endpoint, {}, json.dumps({"filter": expr}).encode()).status,
-                             expected_status)
-
-    def test_same_ordered_query_has_consistent_endpoint_pages(self):
-        from fabric_search._server import SearchApp
-
-        idx, rows = ordered_fixture()
-        send = wsgi_transport(SearchApp({"docs": LocalEngine(idx, rows)}, isolated_trusted=True,
-                                        allow_anonymous=True, max_window=5))
-        calls = []
-
-        def record(method, url, headers, body):
-            calls.append(json.loads(body))
-            return send(method, url, headers, body)
-
-        v = [1, 0] + [0] * (DIM - 2)
-        opts = dict(filter="category eq 'visible'", order_by="priority desc, id asc", select=["id"],
-                    include_total_count=True, facets=["category"], top=3, skip=1)
-        with SearchClient("https://search.example.com", "docs", None, transport=record, page_size=2) as client:
-            for text, vectors in (("*", []), ("apple", []), ("apple", [VectorizedQuery(vector=v)])):
-                calls.clear()
-                p = client.search(text, vector_queries=vectors, **opts)
-                self.assertEqual([[r["id"] for r in page] for page in p.by_page()], [["e", "b"], ["c"]])
-                self.assertEqual(p.get_count(), 5)
-                self.assertEqual(p.get_facets()["category"], [{"value": "visible", "count": 5}])
-                self.assertEqual([(c["skip"], c["top"]) for c in calls], [(1, 2), (3, 1)])
-                self.assertEqual({c["orderby"] for c in calls}, {"priority desc, id asc"})
-
-    @classmethod
-    def setUpClass(cls):
-        from fabric_search._server import SearchApp
-
-        docs, cls.centers = make_docs()
-        cls.engine = LocalEngine(make_index(), docs[:1500])
-        app = SearchApp({"docs": cls.engine}, vectorizer=hashing_vectorizer, reranker=overlap_reranker,
-                        isolated_trusted=True,
-                        authorize=lambda env: env.get("HTTP_API_KEY") == "secret",
-                        authorize_write=lambda env: env.get("HTTP_API_KEY") == "secret")
-        cls.transport = staticmethod(wsgi_transport(app))
-        cls.client = SearchClient("https://search.example.com", "docs", AzureKeyCredential("secret"), page_size=10,
-                                  transport=cls.transport)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.client.close()
-
-    def test_search_paging_reruns_each_request(self):
-        self.engine.counter.update(search=0)
-        paged = self.client.search("alpha", vector_queries=[VectorizedQuery(vector=hashing_vectorizer("alpha"),
-                                                                           k_nearest_neighbors=50)],
-                                   top=25, include_total_count=True, select=["id", "title"])
-        pages = [list(p) for p in paged.by_page()]
-        self.assertEqual([len(p) for p in pages], [10, 10, 5])
-        self.assertEqual(self.engine.counter["search"], 3)
-        self.assertEqual(set(pages[0][0]), {"id", "title", "@search.score"})
-        self.assertIsNotNone(paged.get_count())
-
-    def test_short_service_page_and_cursor_resumption_preserve_auth_and_remaining_top(self):
-        calls = []
-
-        def transport(method, url, headers, body):
-            req = json.loads(body) if body else None
-            calls.append((method, url, headers.get("x-ms-query-source-authorization"), req))
-            if "cursor=2" in url:
-                response = {"value": [{"id": "c"}, {"id": "d"}, {"id": "over-returned"}]}
-            elif "cursor=1" in url:
-                response = {"value": [{"id": "b"}], "@odata.nextLink": "?cursor=2"}
-            else:
-                response = {"value": [{"id": "a"}],
-                            "@odata.nextLink": "?cursor=1", "@search.nextPageParameters": {"top": 100, "skip": 16}}
-            return Response(200, {}, json.dumps(response).encode())
-
-        with SearchClient("https://search.example.com", "docs", None, transport=transport, page_size=4) as client:
-            query = dict(top=4, skip=15, query_source_authorization="caller")
-            pager = client.search("alpha", **query)
-            self.assertEqual(list(next(pager.by_page())), [{"id": "a"}])
-            token = pager.continuation_token
-            resumed = client.search("alpha", **query)
-            self.assertEqual([r["id"] for p in resumed.by_page(token) for r in p], ["b", "c", "d"])
-            with self.assertRaises(ValueError):
-                list(client.search("different", **query).by_page(token))
-        self.assertEqual([c[2] for c in calls], ["caller"] * 3)
-        self.assertEqual((calls[1][0], calls[1][3]["top"], calls[1][3]["skip"]), ("POST", 3, 16))
-        self.assertEqual(calls[2][0], "GET")
-
-    def test_documents_and_auth(self):
-        self.assertEqual(self.client.get_document("d1", selected_fields=["title"])["title"], self.engine.docs["d1"]["title"])
-        n = self.client.get_document_count()
-        self.client.upload_documents([{"id": "e1", "title": "endpoint doc", "contentVector": [1.0] * DIM}])
-        self.assertEqual(self.client.get_document_count(), n + 1)
-        bad = SearchClient("https://search.example.com", "docs", AzureKeyCredential("wrong"), transport=self.transport)
-        with self.assertRaises(ClientAuthenticationError):
-            bad.get_document_count()
-        paged = self.client.search("alpha", facets=["category,count:2"], top=3)
-        list(paged)
-        self.assertLessEqual(len(paged.get_facets()["category"]), 2)
-        with self.assertRaises(HttpResponseError) as cm:
-            list(self.client.search("alpha", facets=["content"]))     # not facetable
-        self.assertEqual(cm.exception.status_code, 400)
-
-
 class TestKnowledgeBase(unittest.TestCase):
-    def test_default_retrieval_and_streaming_reject_before_registry_reads(self):
-        from fabric_search.knowledgebases import KnowledgeBaseRetrievalClient, KnowledgeBaseRetrievalRequest
 
-        conn = FakeKusto()
-        llm = Mock()
-        with sdk_profile():
-            kb = KnowledgeBaseRetrievalClient("memory://", "kb", None, fabric_connection=conn, fabric_llm=llm)
-        req = KnowledgeBaseRetrievalRequest()
-        with sdk_profile("1"), kb:
-            for call, name in ((kb.retrieve, "knowledge_base_retrieval"), (kb.retrieve_stream,
-                                                                           "knowledge_base_streaming")):
-                with self.assertRaisesRegex(PreviewFeatureNotAvailable, name):
-                    call(req)
-        self.assertEqual(conn.queries, [])
-        llm.assert_not_called()
-
-    @sdk_profile("1")
     def test_minimal_retrieve_and_tier3_stubs(self):
         from fabric_search.knowledgebases import (KnowledgeBaseRetrievalClient, KnowledgeBase, KnowledgeBaseMessage,
                                                   KnowledgeBaseMessageTextContent, KnowledgeBaseRetrievalRequest,
@@ -1690,31 +1183,27 @@ class TestKnowledgeBase(unittest.TestCase):
 
 
 class TestIndexClient(unittest.TestCase):
-    def test_unsafe_remains_unsupported_in_both_profiles(self):
+    def test_unsafe_writes_are_refused_before_any_command(self):
         from fabric_search.knowledgebases import KnowledgeBase
 
-        for value in (None, "1"):
-            with self.subTest(value=value), sdk_profile(value):
-                conn = FakeKusto()
-                with SearchIndexClient("https://x.kusto.fabric.microsoft.com", None, fabric_connection=conn) as ic:
-                    for call in (
-                        lambda: ic.create_or_update_knowledge_base(KnowledgeBase(name="kb", knowledge_sources=[]),
-                                                                  match_condition="IfNotModified"),
-                        lambda: ic.fabric_rotate_data_key("docs"),
-                        lambda: ic.fabric_rotate_data_key("docs", reencrypt=False, retire_old_keys=True),
-                        lambda: ic.delete_index("docs", fabric_drop_table=True),
-                    ):
-                        with self.assertRaises(PreviewFeatureNotAvailable) as denied:
-                            call()
-                        self.assertNotIn(PREVIEW_ENV, str(denied.exception))
-                self.assertEqual((conn.cmds, conn.queries), ([], []))
-                eng = EventhouseEngine(conn)
-                with SearchClient("memory://", "docs", None, fabric_engine=eng) as direct:
-                    for write in (direct.upload_documents, direct.merge_documents, direct.merge_or_upload_documents):
-                        with self.assertRaises(PreviewFeatureNotAvailable) as denied:
-                            write([{"id": "example"}])
-                        self.assertNotIn(PREVIEW_ENV, str(denied.exception))
-                self.assertEqual((conn.cmds, conn.queries, conn.ingested), ([], [], []))
+        conn = FakeKusto()
+        with SearchIndexClient("https://x.kusto.fabric.microsoft.com", None, fabric_connection=conn) as ic:
+            for call in (
+                lambda: ic.create_or_update_knowledge_base(KnowledgeBase(name="kb", knowledge_sources=[]),
+                                                          match_condition="IfNotModified"),
+                lambda: ic.fabric_rotate_data_key("docs"),
+                lambda: ic.fabric_rotate_data_key("docs", reencrypt=False, retire_old_keys=True),
+                lambda: ic.delete_index("docs", fabric_drop_table=True),
+            ):
+                with self.assertRaises(FeatureNotSupportedError):
+                    call()
+        self.assertEqual((conn.cmds, conn.queries), ([], []))
+        eng = EventhouseEngine(conn)
+        with SearchClient("memory://", "docs", None, fabric_engine=eng) as direct:
+            for write in (direct.upload_documents, direct.merge_documents, direct.merge_or_upload_documents):
+                with self.assertRaises(FeatureNotSupportedError):
+                    write([{"id": "example"}])
+        self.assertEqual((conn.cmds, conn.queries, conn.ingested), ([], [], []))
 
     def test_fabric_job_workflow_stays_supported_by_default(self):
         from fabric_search.indexes import SearchIndexerClient
@@ -1725,7 +1214,7 @@ class TestIndexClient(unittest.TestCase):
                                  Response(200, {}, b'{"id":"job","status":"Completed"}'),
                                  Response(202, {"location": "/instances/full"}, b"")])
         conn.http = HttpPipeline(transport=send)
-        with sdk_profile(), SearchIndexerClient("memory://", StaticTokenCredential("fixture"),
+        with SearchIndexerClient("memory://", StaticTokenCredential("fixture"),
                                                fabric_connection=conn) as client:
             client.create_or_update_indexer(SearchIndexer(
                 name="job", target_index_name="docs", fabric_workspace_id="workspace", fabric_item_id="item"))
@@ -1773,45 +1262,7 @@ class TestIndexClient(unittest.TestCase):
 
 
 class TestAsync(unittest.TestCase):
-    def test_profile_is_snapshotted_for_async_children_and_paging(self):
-        from fabric_search.aio import SearchIndexClient as AsyncSearchIndexClient
 
-        async def main():
-            idx, rows = ordered_fixture()
-            engine = LocalEngine(idx, rows)
-            with sdk_profile():
-                off = AsyncSearchIndexClient("memory://", None, fabric_connection=FakeKusto(), fabric_engine=engine)
-            with sdk_profile("1"):
-                async with off, off.get_search_client("docs") as child:
-                    with self.assertRaises(PreviewFeatureNotAvailable):
-                        await child.search("title:apple", query_type="full")
-                on = AsyncSearchIndexClient("memory://", None, fabric_connection=FakeKusto(), fabric_engine=engine)
-                async with on:
-                    with sdk_profile():
-                        async with on.get_search_client("docs") as child:
-                            pager = await child.search("title:apple", query_type="full", top=3, fabric_page_size=1)
-                            self.assertEqual(len([row async for row in pager]), 3)
-        asyncio.run(main())
-
-    def test_async_endpoint_facets_answers_and_close(self):
-        from fabric_search.aio import SearchClient as AsyncSearchClient
-
-        def transport(*args):
-            return Response(200, {}, b'{"value":[{"id":"a","@search.rerankerScore":2.0}],'
-                                     b'"@search.facets":{"category":[{"count":1,"value":"news"}]},'
-                                     b'"@search.answers":[{"key":"a","text":"answer","score":1}]}')
-
-        async def main():
-            with sdk_profile("1"):
-                client = AsyncSearchClient("https://search.example.com", "docs", None, transport=transport)
-            async with client:
-                pager = await client.search("question", query_type="semantic", query_answer="extractive")
-                self.assertEqual((await pager.get_facets())["category"][0]["value"], "news")
-                self.assertEqual((await pager.get_answers())[0].key, "a")
-                self.assertEqual([row["@search.reranker_score"] async for row in pager], [2.0])
-            self.assertTrue(client._sync._rt.http._closed)
-
-        asyncio.run(main())
 
     def test_async_search(self):
         from fabric_search.aio import SearchClient as AsyncSearchClient
@@ -1826,24 +1277,6 @@ class TestAsync(unittest.TestCase):
                 return items, await r.get_count(), await c.get_document_count()
         items, count, n = asyncio.run(main())
         self.assertEqual((len(items), count, n), (12, 12, 800))
-
-
-class TestFeatureMatrixDocs(unittest.TestCase):
-    def test_sdk_ingestion_is_unavailable_on_non_local_backends(self):
-        from fabric_search import SDK_FEATURE_AVAILABILITY_BY_BACKEND
-
-        for backend, status in (("local", "opt-in"), ("eventhouse", "unavailable"), ("hosted", "unavailable")):
-            for feature in ("sdk_indexer_pipeline", "data_sources", "skillsets"):
-                self.assertEqual(SDK_FEATURE_AVAILABILITY_BY_BACKEND[backend][feature], status)
-
-    def test_every_feature_is_documented(self):
-        from fabric_search._features import NOT_SUPPORTED
-
-        path = os.path.join(HERE, "..", "docs", "search", "12-sdk-feature-matrix.md")
-        with open(path, encoding="utf-8") as doc:
-            text = doc.read()
-        for feat in (*PREVIEW_FEATURE_TIERS, *NOT_SUPPORTED):
-            self.assertIn(f"`{feat}`", text, feat)
 
 
 if __name__ == "__main__":

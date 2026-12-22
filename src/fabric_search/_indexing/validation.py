@@ -13,7 +13,7 @@ import numpy as np
 
 from .config import IndexConfig, ReindexPolicy
 from .health import compute_health, decide_reindex, list_balance
-from .ivf import IVFSearcher, autotune_nprobe, exact_search, recall_at_k
+from .ivf import IVFSearcher, autotune_nprobe, exact_search
 from .trainer import assign, quantization_mse, train_centroids
 from .vectors import prepare_vectors
 

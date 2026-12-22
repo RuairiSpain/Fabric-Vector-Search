@@ -88,13 +88,11 @@ def missing_table(error: HttpResponseError, table: str) -> bool:
                           + re.escape(table) + r"'", error.message, re.IGNORECASE))
 
 
-class PreviewFeatureNotAvailable(NotImplementedError):
-    """A feature is disabled by the supported profile or unavailable on the current backend.
+class FeatureNotSupportedError(NotImplementedError):
+    """The requested operation is not supported, or cannot be done safely on this target.
 
-    `.feature` and `.tier` identify the capability; the tier is not a support guarantee."""
+    `.feature` names the operation."""
 
-    def __init__(self, feature: str, tier: int, detail: str = "", *, opt_in_required: bool = False):
-        self.feature, self.tier = feature, tier
-        status = "disabled in the supported profile" if opt_in_required else "not available in fabric_search yet"
-        msg = f"'{feature}' is {status} (roadmap tier {tier}; see docs/12-sdk-feature-matrix.md)."
-        super().__init__(msg + (" " + detail if detail else ""))
+    def __init__(self, feature: str, detail: str = ""):
+        self.feature = feature
+        super().__init__(f"{feature} is not supported." + (" " + detail if detail else ""))

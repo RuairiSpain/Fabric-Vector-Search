@@ -18,13 +18,11 @@ def nb(cells):
 
 
 INSTALL = [md("""
-### Install (preview)
-Recommended: add `fabric_vecindex-0.2.1-py3-none-any.whl` **and** `fabric_vecsearch_preview-0.1.0a1-py3-none-any.whl`
-to a Fabric Environment and attach it (installs on the driver and executors). Quick trial: run the cell below.
-For the embedding and reranking examples, set `FABRIC_VECSEARCH_ENABLE_PREVIEW=1` in trusted
-notebook startup before the client is created. Restart/recreate after changing this setting.
+### Install
+Recommended: add the `fabric_search` wheel to a Fabric Environment and attach it (installs on the driver and
+executors). Quick trial: run the cell below.
 """), code("""
-# %pip install /lakehouse/default/Files/wheels/fabric_vecindex-0.2.1-py3-none-any.whl /lakehouse/default/Files/wheels/fabric_vecsearch_preview-0.1.0a1-py3-none-any.whl azure-kusto-data
+# %pip install /lakehouse/default/Files/wheels/fabric_search-1.0.0b1-py3-none-any.whl azure-kusto-data
 """)]
 
 PARAMS = code('''

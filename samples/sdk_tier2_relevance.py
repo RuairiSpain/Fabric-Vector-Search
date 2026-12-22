@@ -1,7 +1,7 @@
 """Tier 2 tour: facets, highlights, scoring profiles, Lucene syntax, analyzers, synonyms,
 suggest / autocomplete, complex fields and compression - runs locally, no Fabric needed.
 
-    FABRIC_VECSEARCH_ENABLE_PREVIEW=1 python samples/sdk_tier2_relevance.py
+    python samples/sdk_tier2_relevance.py
 
 On Fabric, build the same SearchIndex with SearchIndexClient(<eventhouse>, cred, database=...)
 and use SearchClient(<eventhouse>, "hotels", cred, database=...): the calls below do not change."""

@@ -1,5 +1,5 @@
 """SDK indexer pipeline: OneLake Files -> chunking + embeddings -> chunk index, incremental.
-Set FABRIC_VECSEARCH_ENABLE_PREVIEW=1 before constructing the client. Provide
+Provide
 `local_search_client_factory` in trusted startup code: it must resolve the requested
 index name to a live SearchClient backed by the matching LocalEngine, not a remote engine.
 Keep the same target instance and serialize writers throughout checkpointed runs.
@@ -9,7 +9,7 @@ embedding deployment and identity permissions for OneLake and the model. Direct
 Eventhouse and hosted document targets are refused even with opt-in."""
 from fabric_search.identity import FabricNotebookCredential, trust_kusto_hosts
 from fabric_search.indexes import SearchIndexerClient
-from fabric_search.indexes.models import (AzureOpenAIEmbeddingSkill, FieldMapping, InputFieldMappingEntry,
+from fabric_search.indexes.models import (AzureOpenAIEmbeddingSkill, InputFieldMappingEntry,
                                           OutputFieldMappingEntry, SearchIndexer, SearchIndexerDataContainer,
                                           SearchIndexerDataSourceConnection, SearchIndexerIndexProjection,
                                           SearchIndexerIndexProjectionSelector, SearchIndexerSkillset, SplitSkill)

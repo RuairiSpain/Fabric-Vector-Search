@@ -1,6 +1,4 @@
-"""fabric_search._notebook - PREVIEW search features for the Fabric e-means vector index.
-
-Tier 1 parity with Azure AI Search / Foundry IQ query features:
+"""fabric_search._notebook - notebook search API for the Fabric e-means vector index.
 
     filters       metadata filters (OData subset or builder) with preFilter / postFilter /
                   strictPostFilter modes and adaptive nprobe for selective filters
@@ -9,11 +7,8 @@ Tier 1 parity with Azure AI Search / Foundry IQ query features:
     hybrid        BM25 keyword search fused with vector search by weighted RRF (k=60)
     vectorizers   query text -> vector with the model saved in the profile
     rerankers     optional second stage over the top 50 (cross-encoder, LLM 0-4, or your own)
-
-Preview: the API may change in any release. Pin the exact version.
 """
 import importlib as _importlib
-import warnings as _warnings
 
 # Lazy exports (PEP 562): importing a light subpackage such as
 # fabric_search (the client SDK) does not load pandas, NumPy
@@ -36,14 +31,6 @@ _EXPORTS = {
 }
 
 
-class PreviewWarning(UserWarning):
-    """Emitted once on import: this API is a preview."""
-
-
-_warnings.warn("fabric_search._notebook is a preview API and may change between releases.",
-               PreviewWarning, stacklevel=2)
-
-
 def __getattr__(name):
     mod = _EXPORTS.get(name)
     if mod is None:
@@ -59,5 +46,5 @@ __all__ = [
     "Vectorizer", "VectorizerSpec", "VectorizerError", "AzureOpenAIVectorizer", "CallableVectorizer",
     "HashingVectorizer", "fabric_token_provider", "Reranker", "CallableReranker", "CrossEncoderReranker",
     "AzureOpenAIChatReranker", "BM25Params", "tokenize", "MemoryBackend", "SearchBackend",
-    "LakehouseSearchBackend", "KeywordIndex", "EventhouseSearchBackend", "PreviewWarning", "SearchTable",
+    "LakehouseSearchBackend", "KeywordIndex", "EventhouseSearchBackend", "SearchTable",
 ]

@@ -6,7 +6,6 @@ Set FABRIC_SEARCH_TEST_INSTALLED=1 to test the installed wheel instead of the so
 """
 import math
 import os
-import sys
 import tempfile
 import unittest
 import warnings
@@ -20,7 +19,7 @@ with warnings.catch_warnings():
     warnings.simplefilter("ignore")
     from fabric_search._notebook import (BM25Params, CallableReranker, CallableVectorizer, FilterError,
                                          HashingVectorizer, MemoryBackend, SearchClient, SearchProfile,
-                                         SearchRequest, VectorQuery, VectorizerError, field, parse_filter, rrf)
+                                         VectorQuery, VectorizerError, field, parse_filter, rrf)
     from fabric_search._notebook.filters import to_kql, to_odata, to_pandas_mask, to_spark_sql
     from fabric_search._notebook.text import BM25Index, bm25_idf, query_terms, tokenize
     from fabric_search._notebook.backends import eventhouse as ehb
@@ -268,10 +267,8 @@ class TestClient(unittest.TestCase):
         self.assertNotIn("doc123", f.ids())
 
     def test_vectorizer_and_compat(self):
-        from test_sdk import sdk_profile
         hv = HashingVectorizer(48)
-        with sdk_profile("1"):
-            c = SearchClient(self.backend, self.profile, vectorizer=hv)
+        c = SearchClient(self.backend, self.profile, vectorizer=hv)
         r = c.search(vector_queries=[VectorQuery(text="finance3 finance7")], top=5)
         self.assertEqual(len(r), 5)
         with self.assertRaises(VectorizerError):
@@ -283,11 +280,9 @@ class TestClient(unittest.TestCase):
             self.client.search(vector_queries=[VectorQuery(text="needs a vectorizer")])
 
     def test_rerank(self):
-        from test_sdk import sdk_profile
         def fake(query, docs):                       # prefer docs that mention 'gardening'
             return [4.0 if "gardening" in d else 0.0 for d in docs]
-        with sdk_profile("1"):
-            c = SearchClient(self.backend, self.profile, reranker=CallableReranker(fake))
+        c = SearchClient(self.backend, self.profile, reranker=CallableReranker(fake))
         q = self.queries[4]
         r = c.search(search="gardening", vector_queries=self.vq(q), top=10, rerank=True, debug=True)
         head = r.results["reranker_score"].tolist()
@@ -304,21 +299,11 @@ class TestClient(unittest.TestCase):
         self.assertEqual(set(rep["retrieval"]), {"vector", "keyword", "hybrid"})
         self.assertEqual(float(rep.set_index("retrieval").loc["keyword", "MRR"]), 1.0)
 
-    def test_relevance_report_checks_captured_rerank_profile_before_any_retrieval(self):
-        from unittest.mock import patch
-        from test_sdk import sdk_profile, PreviewFeatureNotAvailable
-
+    def test_relevance_report_with_rerank(self):
         reranker = CallableReranker(lambda query, docs: [1.0] * len(docs))
         items = [{"text": "zyxcode77", "vector": self.x[123], "relevant": ["doc123"]}]
-        with sdk_profile():
-            off = SearchClient(self.backend, self.profile, reranker=reranker)
-        with sdk_profile("1"), patch.object(off, "search", wraps=off.search) as search:
-            with self.assertRaisesRegex(PreviewFeatureNotAvailable, "semantic_reranking"):
-                relevance_report(off, items, k=5, with_rerank=True)
-            search.assert_not_called()
-            on = SearchClient(self.backend, self.profile, reranker=reranker)
-        with sdk_profile():
-            result = relevance_report(on, items, k=5, with_rerank=True)
+        client = SearchClient(self.backend, self.profile, reranker=reranker)
+        result = relevance_report(client, items, k=5, with_rerank=True)
         self.assertIn("hybrid+rerank", set(result["retrieval"]))
 
     def test_profile_persistence(self):

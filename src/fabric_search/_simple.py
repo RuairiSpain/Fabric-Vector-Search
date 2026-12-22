@@ -42,8 +42,8 @@ import re
 import warnings
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Union
 
-from ._capabilities import _Profiled, check_pipeline_target, preview_enabled, require_preview, require_search_preview
-from .exceptions import PreviewFeatureNotAvailable
+from ._engines import check_pipeline_target
+from .exceptions import FeatureNotSupportedError
 from .indexes._index_client import _reject_table_drop
 
 _log = logging.getLogger(__name__)
@@ -742,7 +742,7 @@ def _kusto_scope(endpoint, hooks):
 
 
 # ============================================================================ the facade
-class SearchTable(_Profiled):
+class SearchTable:
     """Semantic (hybrid vector + keyword) search over one existing Lakehouse or Eventhouse table.
 
     table     source table name (never modified)
@@ -763,7 +763,6 @@ class SearchTable(_Profiled):
                  eventhouse: Optional[str] = None, database: Optional[str] = None,
                  options: Union[str, dict, None] = None, credential=None, alias: Optional[str] = None,
                  aliases_file: Optional[str] = None, **fabric_hooks):
-        self._capture_profile()
         self.alias = None
         if alias is not None:
             e = resolve_alias(alias, aliases_file)
@@ -779,7 +778,7 @@ class SearchTable(_Profiled):
                 # short alias (table + location only): the rest comes from the definition build() saved
                 ox = _merge_loose(env_options(), opts).get("target", {})
                 name = index_base(vals["table"], ox.get("index_name"), ox.get("index_suffix"))
-                st = self._open(self._preview_enabled, name, eventhouse=vals["eventhouse"], database=vals["database"],
+                st = self._open(name, eventhouse=vals["eventhouse"], database=vals["database"],
                                 options=opts or None, credential=credential, **fabric_hooks)
                 self.__dict__.update(st.__dict__)
                 self.alias = e["_alias"]
@@ -855,11 +854,11 @@ class SearchTable(_Profiled):
                    Call save() to keep the overrides for everyone.
         credential any Azure credential; default chosen by options auth.mode (auto)
         """
-        return cls._open(preview_enabled(), name, eventhouse=eventhouse, database=database, options=options,
+        return cls._open(name, eventhouse=eventhouse, database=database, options=options,
                          credential=credential, **fabric_hooks)
 
     @classmethod
-    def _open(cls, enabled, name, *, eventhouse, database, options, credential, **fabric_hooks):
+    def _open(cls, name, *, eventhouse, database, options, credential, **fabric_hooks):
         over = _load(options)
         envo = env_options()
         endpoint = eventhouse or envo.get("target", {}).get("eventhouse")
@@ -872,7 +871,7 @@ class SearchTable(_Profiled):
             auth = _merge(DEFAULT_OPTIONS, {"auth": _merge_loose(envo.get("auth", {}), over.get("auth", {}))})["auth"]
             credential = _credential_for(auth)
         from .indexes import SearchIndexClient
-        ic = SearchIndexClient._from_profile(enabled, endpoint, credential, database=db,
+        ic = SearchIndexClient(endpoint, credential, database=db,
                                              audience=fabric_hooks.get("fabric_kusto_audience"),
                                              fabric_connection=fabric_hooks.get("fabric_connection"))
         spec = None
@@ -898,7 +897,7 @@ class SearchTable(_Profiled):
         # identity is per caller: auth comes from env / arguments, never from the saved definition
         merged["auth"] = _merge(DEFAULT_OPTIONS, {"auth": _merge_loose(envo.get("auth", {}), over.get("auth", {}))})["auth"]
         merged["target"]["eventhouse"], merged["target"]["database"] = endpoint, db
-        st = cls._from_profile(enabled, spec["table"], key=spec["key"], text=spec["text"], title=spec.get("title"),
+        st = cls(spec["table"], key=spec["key"], text=spec["text"], title=spec.get("title"),
                                filters=spec.get("filters"), columns=spec.get("columns"),
                                searchable=spec.get("searchable"), eventhouse=endpoint, database=db,
                                options=merged, credential=credential, **fabric_hooks)
@@ -1056,8 +1055,7 @@ class SearchTable(_Profiled):
         """The AI Search-style SearchIndexClient (advanced use)."""
         if self._ic is None:
             from .indexes import SearchIndexClient
-            self._ic = SearchIndexClient._from_profile(
-                self._preview_enabled, self.endpoint, self.credential, database=self.database,
+            self._ic = SearchIndexClient(self.endpoint, self.credential, database=self.database,
                 audience=self._hooks.get("fabric_kusto_audience"), fabric_connection=self._hooks.get("fabric_connection"))
         return self._ic
 
@@ -1066,8 +1064,7 @@ class SearchTable(_Profiled):
         """The AI Search-style SearchIndexerClient (advanced use)."""
         if self._ixc is None:
             from .indexes import SearchIndexerClient
-            self._ixc = SearchIndexerClient._from_profile(
-                self._preview_enabled, self.endpoint, self.credential, database=self.database,
+            self._ixc = SearchIndexerClient(self.endpoint, self.credential, database=self.database,
                 audience=self._hooks.get("fabric_kusto_audience"),
                 fabric_connection=self._hooks.get("fabric_connection"),
                 fabric_search_client_factory=(lambda name: self.client) if self._hooks.get("fabric_engine_factory") else None,
@@ -1088,8 +1085,7 @@ class SearchTable(_Profiled):
                 kw["vectorizer"] = self._hooks["vectorizer"]
             if (reranker := self._hooks.get("reranker")) is not None:
                 kw["reranker"] = reranker
-            self._client = SearchClient._from_profile(
-                self._preview_enabled, self.endpoint, self.names["index"], self.credential, database=self.database,
+            self._client = SearchClient(self.endpoint, self.names["index"], self.credential, database=self.database,
                 audience=self._hooks.get("fabric_kusto_audience"), **kw)
         return self._client
 
@@ -1390,9 +1386,8 @@ class SearchTable(_Profiled):
         if self._client is not None:
             check_pipeline_target(self._client._rt.engine)
         if not self._hooks.get("fabric_engine_factory"):
-            raise PreviewFeatureNotAvailable("SearchTable build/refresh to direct Eventhouse", 2,
+            raise FeatureNotSupportedError("SearchTable build/refresh to direct Eventhouse",
                                              "The indexer needs atomic document and keyword replacement.")
-        require_preview("sdk_indexer_pipeline", enabled=self._preview_enabled)
         if provision_index and self.opts["search"]["semantic"]:
             self._check_generated_reranker(self._reranker_params())
         if self._client is None:
@@ -1462,7 +1457,6 @@ class SearchTable(_Profiled):
                 if kw.get("semantic_configuration_name") not in (None, "", n["semantic_config"]):
                     raise ValueError("query_type='semantic' needs a semantic configuration on the index")
                 self._check_generated_reranker(self._reranker_params())
-            require_search_preview(kw, enabled=self._preview_enabled)
         text = query if mode in ("hybrid", "keyword") else None
         back = {v: k for k, v in self.field_of.items()}
         seen, skipped, given = set(), 0, 0
