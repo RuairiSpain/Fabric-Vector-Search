@@ -13,7 +13,7 @@ drop-in next to the root package (`fabric_vecindex`). Nothing in the root packag
 | Notebook type | PySpark | **Python** (single node, 2–64 vCores, no Spark start-up) |
 | Read / write Delta | Spark | **DuckDB** reads, **delta-rs** writes / MERGE / DELETE / CDF (both preinstalled in Fabric) |
 | Math | NumPy | **Rust** (`fvx_perf._native`, PyO3) with NumPy fallback |
-| Index layout | write, then `OPTIMIZE ZORDER BY cluster_id` | written **sorted by cluster_id in one commit** (no second pass) |
+| Index layout | write, then `OPTIMIZE ZORDER BY cluster_id` | written **sorted by cluster_id** (no second pass) |
 | Stored vectors | float32 | float32, **bfloat16 (default)**, float16, **int8**, **binary**, + optional rescoring copy |
 | Truncation (MRL models) | no | `truncate_dimension` |
 | Index manager, policy, presets, warm start | `VectorIndexManager` | **same** `VectorIndexManager` (store is plug-compatible) |

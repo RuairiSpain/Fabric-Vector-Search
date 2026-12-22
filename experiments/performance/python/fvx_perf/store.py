@@ -13,7 +13,7 @@ Differences from the Spark LakehouseStore:
 * runs in a Fabric *Python* notebook (single node, 2-64 vCores) - no Spark session to start or pay for
 * reads with DuckDB over the Delta table's Arrow dataset, writes / merges / deletes with delta-rs
 * math in Rust (fvx_perf._native) when installed, else NumPy
-* index rows are written sorted by cluster_id in one commit: no OPTIMIZE ZORDER pass
+* index rows are written sorted by cluster_id: no OPTIMIZE ZORDER pass
 * compressed storage (vector_codec) with optional rescoring, and Matryoshka truncation
 
 Sidecar tables use the same names as the Spark store (<src>_vecindex_v<N>, <src>_veccentroids_v<N>,
@@ -32,6 +32,7 @@ import math
 import threading
 import time
 import uuid
+import warnings
 from contextlib import AbstractContextManager
 from datetime import datetime, timezone
 from typing import Callable, Iterator, Optional, Tuple
@@ -317,23 +318,24 @@ class FastLakehouseStore(VectorStore):
         if not n:
             return {}, np.zeros(0, dtype=str)
         kind = np.asarray(ch["_change_type"]).astype(str)
-        keep = kind != "update_preimage"
+        # rows with a null id cannot be indexed and are ignored
+        keep = (kind != "update_preimage") & np.array([i is not None for i in np.asarray(ch[self.id_col])])
         ch = take(ch, keep)
         kind = kind[keep]
-        raw_ids = np.asarray(ch[self.id_col])
-        if any(i is None for i in raw_ids):
-            raise RuntimeError("ambiguous latest Delta CDF change: null key")
-        ids = raw_ids.astype(str)
+        ids = np.asarray(ch[self.id_col]).astype(str)
         commits = np.asarray(ch["_commit_version"], np.int64)
-        order = np.lexsort((-commits, ids))
-        _, first = np.unique(ids[order], return_index=True)
-        last = order[first]
-        has_next = first + 1 < len(order)
-        a, b = last[has_next], order[first[has_next] + 1]
-        if np.any((ids[a] == ids[b]) & (commits[a] == commits[b])):
-            raise RuntimeError("ambiguous latest Delta CDF change: multiple revisions in one commit")
-        is_del = kind[last] == "delete"
-        return take(ch, last[~is_del]), ids[last[is_del]]
+        uniq, inv = np.unique(ids, return_inverse=True)
+        newest = np.full(len(uniq), -1, np.int64)
+        np.maximum.at(newest, inv, commits)
+        # Overwriting the source records a delete and an insert per id in one commit: the insert is
+        # what the table now holds. Several new rows for one id in that commit have no order, so the
+        # id is reported and treated as deleted: neither a stale nor an arbitrary vector is returned.
+        ups = np.flatnonzero((commits == newest[inv]) & (kind != "delete"))
+        n_ups = np.bincount(inv[ups], minlength=len(uniq))
+        if np.any(n_ups > 1):
+            warnings.warn("source ids with several new rows in one commit are left out of search and of the index, for "
+                          f"example {uniq[n_ups > 1][:5].tolist()}; write one row per id to include them", RuntimeWarning)
+        return take(ch, ups[n_ups[inv[ups]] == 1]), uniq[n_ups != 1]
 
     def _changes(self, version: int, after: str, until: Optional[str]) -> Tuple[Iterator[Batch], np.ndarray]:
         cols = [self.id_col, self.vec_col]

@@ -801,7 +801,8 @@ class SearchClient(_Profiled):
             def kf(n, f, _o=tq._kql_field_orig):
                 if isinstance(n, Term) and n.kind == "fuzzy":
                     cls = "[^ ]" if f.hidden else "\\w"
-                    return f"{f.has_col} matches regex {_s('(?i)(?:^|[^\\w])' + _fuzzy_rx(n.text, cls))}"
+                    rx = "(?i)(?:^|[^\\w])" + _fuzzy_rx(n.text, cls)   # no backslash in {...} before Python 3.12
+                    return f"{f.has_col} matches regex {_s(rx)}"
                 return _o(n, f)
             tq._kql_field = kf
             orig_py = tq._py_field

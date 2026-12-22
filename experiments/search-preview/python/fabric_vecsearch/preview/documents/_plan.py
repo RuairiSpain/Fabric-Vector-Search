@@ -9,6 +9,7 @@ from decimal import Decimal
 from numbers import Integral, Real
 from typing import Any, Callable, List, Optional, Tuple
 
+from .._time import parse_iso
 from .._limits import MAX_VECTOR_CANDIDATES
 
 EFFORT_FACTOR = {"fast": 0.5, "balanced": 1.0, "accurate": 2.0}  # same as fabric_vecindex.config
@@ -169,7 +170,7 @@ def order_hits(hits, plan, rows):
         if match is None:
             raise ValueError("invalid datetime sort value")
         date, fraction, zone = match.groups()
-        return _utc(datetime.fromisoformat(date + (zone or "").replace("Z", "+00:00"))), Decimal("0." + (fraction or "0"))
+        return _utc(parse_iso(date + (zone or ""))), Decimal("0." + (fraction or "0"))
 
     for field, descending in reversed(plan.order_by):
         datetime_field = plan.index.field(field).type == "Edm.DateTimeOffset"

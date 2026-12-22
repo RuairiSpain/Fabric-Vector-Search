@@ -48,12 +48,12 @@ Each full index writes new `_vN` tables while the previous version keeps serving
   reads legacy history until it first acquires and seeds the lease row; upgrade all writers
   together while jobs are stopped. A search can still use a cached pointer.
 
-`keep_versions` counts eligible published generations where a store can prove rollback coverage.
-Eventhouse state has a checkpoint and counters, not a manifest of the IDs and revisions it
-covered. Tables may still exist after losing part of their contents. Eventhouse therefore
-does not automatically prune or reactivate historical generations; use a fresh journaled
-`full_index` build instead. Builds allocate above state history and existing tables. Keep the
-state history and retained generations until an operator can reconcile their coverage.
+`keep_versions` (default 2) counts published versions, the active one included. After a rebuild
+the manager drops older ones. On the Eventhouse it drops only versions that were published once,
+while it holds the lease and no cutover is pending; tables of a failed build stay until you drop
+them. Historical versions are not reactivated on the Eventhouse, because the state has a checkpoint
+and counters, not a manifest of the IDs and revisions a version covered: run `full_index` instead.
+Builds allocate above state history and existing tables, so keep the state history.
 
 ### Freshness: the exact tail
 When tail search is enabled, supported changes after the watermark are searched exactly.
@@ -68,9 +68,11 @@ Partial indexing keeps the tail small, which keeps queries fast.
 
 Spark and Fast Lakehouse CDF use one pinned `(watermark, source version]` interval. IDs whose
 latest revision is deleted or no longer scoreable still suppress the old IVF candidates before
-top-k. Partial indexing removes those rows before publishing the new watermark. Multiple latest
-revisions for the same ID in one commit are refused rather than arbitrarily ordered. Use stable,
-non-null unique IDs; ID-changing updates are not supported (delete and insert using distinct IDs).
+top-k. Partial indexing removes those rows before publishing the new watermark. Overwriting the
+source records a delete and an insert per ID in one commit; that counts as an update. Several new
+rows for the same ID in one commit have no order: the ID is left out of search and of the index,
+with a warning, until a later commit writes one row for it (the Spark store also logs
+`duplicate_ids_skipped`). Use stable, non-null unique IDs; ID-changing updates are not supported (delete and insert using distinct IDs).
 For cosine, finite nonzero float32 vectors use the same scale-safe normalization in both
 assignment and exact-tail scoring, including subnormal vectors and large finite components.
 Column mode relies on a correctly maintained change column and cannot identify physical deletes

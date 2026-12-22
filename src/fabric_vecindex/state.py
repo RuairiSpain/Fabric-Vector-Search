@@ -2,10 +2,18 @@
 from __future__ import annotations
 
 import json
+import re
 import math
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Optional
+
+
+def parse_iso(value) -> datetime:
+    """datetime.fromisoformat for every supported Python: 3.10 accepts neither "Z" nor the seven
+    fraction digits Kusto returns. Digits past microseconds are cut."""
+    s = str(value).replace("Z", "+00:00")
+    return datetime.fromisoformat(re.sub(r"\.(\d+)", lambda m: "." + m[1][:6].ljust(6, "0"), s, count=1))
 
 
 def utcnow() -> datetime:
@@ -65,7 +73,7 @@ class IndexState:
 
     def age_days(self, now: Optional[datetime] = None) -> float:
         now = now or utcnow()
-        built = datetime.fromisoformat(self.built_at.replace("Z", "+00:00"))
+        built = parse_iso(self.built_at)
         if built.tzinfo is None:
             built = built.replace(tzinfo=timezone.utc)
         return (now - built).total_seconds() / 86400.0

@@ -73,8 +73,9 @@ class IndexConfig:
     validation_corpus_max: int = 200_000
     # below this many rows an index is not worth it: search falls back to brute force
     min_rows_for_index: int = 50_000
-    # Eventhouse: rows newer than the watermark are searched brute-force ("tail")
-    watermark_lag_minutes: int = 5
+    # Eventhouse: the watermark trails now() by this much; newer rows are searched brute-force
+    # ("tail"). None keeps the store's own setting (EventhouseStore(watermark_lag_minutes=5)).
+    watermark_lag_minutes: Optional[int] = None
 
     def __post_init__(self) -> None:
         if self.metric not in SUPPORTED_METRICS:

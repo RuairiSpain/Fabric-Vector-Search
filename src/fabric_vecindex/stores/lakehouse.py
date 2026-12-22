@@ -35,10 +35,10 @@ from typing import List, Optional, Tuple
 
 import numpy as np
 
-from ..state import IndexState, to_json, utcnow
+from ..state import IndexState, parse_iso, to_json, utcnow
 from ..vectors import l2_normalize
 from .base import ChangeFeedUnavailable, IndexBusyError, StaleStateError, VectorStore
-from .spark_common import assign_dataframe, collect_vectors, to_pandas, score_dataframe
+from .spark_common import assign_dataframe, collect_sample, collect_vectors, to_pandas, score_dataframe
 
 _PART = re.compile(r"^[^\x00-\x1f\x7f`]{1,255}$")
 _CDF_GAP = ("VersionNotFound", "DELTA_CHANGE_DATA_FILE_NOT_FOUND", "DELTA_MISSING_CHANGE_DATA",
@@ -108,6 +108,7 @@ class LakehouseStore(VectorStore):
         self.source_version_cache_seconds = float(source_version_cache_seconds or 0.0)
         self._srcv_cache: Tuple[float, Optional[int]] = (0.0, None)
         self._tail_cache = None   # ((index_version, watermark, source_version), tail_df, changed_df, latest_df)
+        self._duplicate_ids: List[str] = []       # examples found by the last _latest_changes
 
     # ------------------------------------------------------------------ names
     def index_table(self, v: int) -> str:
@@ -187,6 +188,15 @@ class LakehouseStore(VectorStore):
         row = self._lease_rows(live=True)
         return bool(row) and row[0]["owner"] == owner
 
+    def renew_lock(self, owner: str, op: str, ttl_minutes: int) -> bool:
+        from delta.tables import DeltaTable
+        from pyspark.sql import functions as F
+        DeltaTable.forName(self.spark, self.lock_table).update(
+            condition=(F.col("k") == "index") & (F.col("owner") == F.lit(owner)) & ~F.col("released")
+            & (F.col("expires_at") > F.current_timestamp()),
+            set={"expires_at": F.lit(datetime.now(timezone.utc) + timedelta(minutes=int(ttl_minutes)))})
+        return self.holds_lock(owner)
+
     def release_lock(self, owner: str) -> None:
         from delta.tables import DeltaTable
         from pyspark.sql import functions as F
@@ -228,7 +238,8 @@ class LakehouseStore(VectorStore):
         total = df.count()
         frac = min(1.0, (n * 1.2) / max(total, 1))
         pdf = to_pandas(df.sample(False, frac, seed=17).limit(n))
-        return pdf[self.id_col].astype(str).values, collect_vectors(pdf, self.vec_col)
+        keep, x = collect_sample(pdf, self.vec_col)
+        return pdf[self.id_col].astype(str).values[keep], x
 
     # ------------------------------------------------------------------ build
     def _guard_not_active(self, version: int, what: str) -> None:
@@ -270,24 +281,35 @@ class LakehouseStore(VectorStore):
         if not self.lookback:
             return after
         try:
-            d = datetime.fromisoformat(str(after).replace("Z", "+00:00"))
+            d = parse_iso(after)
         except ValueError:
             return after                          # numeric change column: no lookback
         return (d - timedelta(minutes=self.lookback)).isoformat()
 
     def _latest_changes(self, start: int, end: int):
-        """Use a pinned CDF interval; refuse the latest commit if its row order is undefined."""
+        """Newest change per id in a pinned CDF interval.
+
+        Overwriting the source records a delete and an insert per id in one commit: the insert is
+        what the table now holds, so it wins. Several new rows for one id in that commit have no
+        defined order: the id is reported and treated as deleted, so neither a stale nor an
+        arbitrary vector is returned. Rows with a null id cannot be indexed and are ignored."""
         from pyspark.sql import functions as F
         from pyspark.sql.window import Window
         r = (self.spark.read.format("delta").option("readChangeFeed", "true")
              .option("startingVersion", int(start)).option("endingVersion", int(end)))
-        ch = r.table(self._src_q).where(F.col("_change_type") != "update_preimage")
         key = self._col(self.id_col).cast("string")
+        ch = r.table(self._src_q).where((F.col("_change_type") != "update_preimage") & key.isNotNull())
         w = Window.partitionBy(key).orderBy(F.col("_commit_version").desc())
         latest = ch.withColumn("_fvi_latest_rank", F.rank().over(w)).where("_fvi_latest_rank = 1")
-        if latest.groupBy(key.alias("_cid")).count().where("_cid IS NULL OR count > 1").take(1):
-            raise RuntimeError("ambiguous latest Delta CDF change: null key or multiple revisions in one commit")
-        return latest
+        upsert = F.col("_change_type") != "delete"
+        latest = latest.withColumn("_fvi_upserts", F.sum(F.when(upsert, 1).otherwise(0)).over(Window.partitionBy(key)))
+        dup = F.col("_fvi_upserts") > 1
+        self._duplicate_ids = [r["_cid"] for r in latest.where(dup).select(key.alias("_cid")).distinct().take(20)]
+        if self._duplicate_ids:
+            warnings.warn(f"source ids with several new rows in one commit are left out of search and of the index, "
+                          f"for example {self._duplicate_ids[:5]}; write one row per id to include them", RuntimeWarning)
+        return (latest.where(upsert | (F.col("_fvi_upserts") == 0))
+                .withColumn("_change_type", F.when(dup, F.lit("delete")).otherwise(F.col("_change_type"))))
 
     def _incremental(self, version: int, centroids: np.ndarray, after: str, until: Optional[str]) -> int:
         from delta.tables import DeltaTable
@@ -330,6 +352,8 @@ class LakehouseStore(VectorStore):
                 target.alias("t").merge(deletes.alias("d"), "t.id = d.id").whenMatchedDelete().execute()
         finally:
             assigned.unpersist()
+        if self.change_mode == "cdf" and self._duplicate_ids:
+            self.log("duplicate_ids_skipped", version, {"example_ids": self._duplicate_ids})
         return n
 
     def finalize_layout(self, version: int) -> None:
@@ -595,12 +619,24 @@ class LakehouseStore(VectorStore):
         if st is None:
             raise RuntimeError("no active index; run full_index first")
         cand, _ = self.search_candidates(st, query, nprobe, include_tail=include_tail)
-        hits = score_dataframe(self.spark, cand, query, k, self.metric, normalize_col="_norm", keep_col="source")
+        fetch = int(k)
+        while True:
+            hits = score_dataframe(self.spark, cand, query, fetch, self.metric, normalize_col="_norm", keep_col="source")
+            exhausted = len(hits) < fetch
+            if len(hits) and self.change_mode != "cdf":     # only the change feed shows deletes
+                hits = hits[hits["id"].isin(self._existing_ids(hits["id"].unique().tolist()))]
+            if exhausted or hits["id"].nunique() >= k:
+                break
+            fetch *= 4                                       # deleted rows took places in the top k
         if not len(hits):
             return pd.DataFrame(columns=["id", "score", "source"])
         # defensive: changed ids are already removed from the index side by the anti-join
         hits = hits.sort_values(["score"], ascending=False).drop_duplicates("id", keep="first")
         return hits.head(k).reset_index(drop=True)
+
+    def _existing_ids(self, ids) -> set:
+        key = self._col(self.id_col).cast("string")
+        return {r["id"] for r in self._source_df().where(key.isin(ids)).select(key.alias("id")).distinct().collect()}
 
     def search_exact(self, query: np.ndarray, k: int = 10):
         df = self._source_df().select(self._col(self.id_col).cast("string").alias("id"),

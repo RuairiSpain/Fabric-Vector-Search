@@ -17,24 +17,38 @@ use half::{bf16, f16};
 use rayon::prelude::*;
 
 pub fn encode_bf16(x: &[f32]) -> Vec<u16> {
-    x.par_iter().with_min_len(4096).map(|&v| bf16::from_f32(v).to_bits()).collect()
+    x.par_iter()
+        .with_min_len(4096)
+        .map(|&v| bf16::from_f32(v).to_bits())
+        .collect()
 }
 
 pub fn decode_bf16(c: &[u16]) -> Vec<f32> {
-    c.par_iter().with_min_len(4096).map(|&b| bf16::from_bits(b).to_f32()).collect()
+    c.par_iter()
+        .with_min_len(4096)
+        .map(|&b| bf16::from_bits(b).to_f32())
+        .collect()
 }
 
 pub fn encode_f16(x: &[f32]) -> Vec<u16> {
-    x.par_iter().with_min_len(4096).map(|&v| f16::from_f32(v).to_bits()).collect()
+    x.par_iter()
+        .with_min_len(4096)
+        .map(|&v| f16::from_f32(v).to_bits())
+        .collect()
 }
 
 pub fn decode_f16(c: &[u16]) -> Vec<f32> {
-    c.par_iter().with_min_len(4096).map(|&b| f16::from_bits(b).to_f32()).collect()
+    c.par_iter()
+        .with_min_len(4096)
+        .map(|&b| f16::from_bits(b).to_f32())
+        .collect()
 }
 
 fn check_params(d: usize, a: &[f32], b: &[f32], what: &str) -> Result<()> {
     if a.len() != d || b.len() != d {
-        return Err(FvxError::Shape(format!("{what} parameters must have length {d}")));
+        return Err(FvxError::Shape(format!(
+            "{what} parameters must have length {d}"
+        )));
     }
     Ok(())
 }
@@ -44,12 +58,19 @@ pub fn encode_int8(x: &[f32], d: usize, mid: &[f32], scale: &[f32]) -> Result<Ve
     rows_of(x, d, "x")?;
     check_params(d, mid, scale, "int8")?;
     let mut out = vec![0i8; x.len()];
-    out.par_chunks_mut(d).zip(x.par_chunks(d)).with_min_len(64).for_each(|(o, r)| {
-        for (((o, &v), &m), &s) in o.iter_mut().zip(r).zip(mid).zip(scale) {
-            let q = if s > 0.0 { ((v - m) / s).round_ties_even() } else { 0.0 };
-            *o = q.clamp(-127.0, 127.0) as i8;
-        }
-    });
+    out.par_chunks_mut(d)
+        .zip(x.par_chunks(d))
+        .with_min_len(64)
+        .for_each(|(o, r)| {
+            for (((o, &v), &m), &s) in o.iter_mut().zip(r).zip(mid).zip(scale) {
+                let q = if s > 0.0 {
+                    ((v - m) / s).round_ties_even()
+                } else {
+                    0.0
+                };
+                *o = q.clamp(-127.0, 127.0) as i8;
+            }
+        });
     Ok(out)
 }
 
@@ -57,11 +78,14 @@ pub fn decode_int8(c: &[i8], d: usize, mid: &[f32], scale: &[f32]) -> Result<Vec
     rows_of(c, d, "codes")?;
     check_params(d, mid, scale, "int8")?;
     let mut out = vec![0f32; c.len()];
-    out.par_chunks_mut(d).zip(c.par_chunks(d)).with_min_len(64).for_each(|(o, r)| {
-        for (((o, &q), &m), &s) in o.iter_mut().zip(r).zip(mid).zip(scale) {
-            *o = m + s * q as f32;
-        }
-    });
+    out.par_chunks_mut(d)
+        .zip(c.par_chunks(d))
+        .with_min_len(64)
+        .for_each(|(o, r)| {
+            for (((o, &q), &m), &s) in o.iter_mut().zip(r).zip(mid).zip(scale) {
+                *o = m + s * q as f32;
+            }
+        });
     Ok(out)
 }
 
@@ -81,13 +105,16 @@ pub fn encode_binary(x: &[f32], d: usize, mean: &[f32]) -> Result<Vec<u8>> {
     if n == 0 {
         return Ok(out);
     }
-    out.par_chunks_mut(w).zip(x.par_chunks(d)).with_min_len(64).for_each(|(o, r)| {
-        for (j, (&v, &m)) in r.iter().zip(mean).enumerate() {
-            if v > m {
-                o[j / 8] |= 0x80u8 >> (j % 8);
+    out.par_chunks_mut(w)
+        .zip(x.par_chunks(d))
+        .with_min_len(64)
+        .for_each(|(o, r)| {
+            for (j, (&v, &m)) in r.iter().zip(mean).enumerate() {
+                if v > m {
+                    o[j / 8] |= 0x80u8 >> (j % 8);
+                }
             }
-        }
-    });
+        });
     Ok(out)
 }
 
@@ -101,11 +128,17 @@ mod tests {
         let x = Rng::new(2).matrix(1, 4096);
         type Enc = fn(&[f32]) -> Vec<u16>;
         type Dec = fn(&[u16]) -> Vec<f32>;
-        let cases: [(Enc, Dec, f32); 2] = [(encode_bf16, decode_bf16, 8e-3), (encode_f16, decode_f16, 1e-3)];
+        let cases: [(Enc, Dec, f32); 2] = [
+            (encode_bf16, decode_bf16, 8e-3),
+            (encode_f16, decode_f16, 1e-3),
+        ];
         for (enc, dec, tol) in cases {
             let y = dec(&enc(&x));
             for (a, b) in x.iter().zip(&y) {
-                assert!((a - b).abs() <= tol * a.abs().max(1e-3) + 1e-6, "{a} vs {b}");
+                assert!(
+                    (a - b).abs() <= tol * a.abs().max(1e-3) + 1e-6,
+                    "{a} vs {b}"
+                );
             }
         }
     }

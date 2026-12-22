@@ -48,9 +48,12 @@ def to_pandas(df):
 def _to_vec(v):
     if v is None:
         return None
-    if isinstance(v, str):                   # Kusto dynamic columns arrive as JSON text
-        v = json.loads(v)
-    return np.asarray(v, dtype="float32")
+    try:
+        if isinstance(v, str):               # Kusto dynamic columns arrive as JSON text
+            v = json.loads(v)
+        return np.asarray(v, dtype="float32")
+    except (TypeError, ValueError):          # not numbers: treated like any other invalid vector
+        return None
 
 
 def _valid_vector(v, shape, metric):
@@ -152,3 +155,16 @@ def score_dataframe(spark, df, query: np.ndarray, k: int, metric: str = "cosine"
 
 def collect_vectors(pdf, vec_col="embedding"):
     return np.vstack([_to_vec(v) for v in pdf[vec_col].values]).astype("float32") if len(pdf) else np.zeros((0, 0), "float32")
+
+
+def collect_sample(pdf, vec_col="embedding"):
+    """(row mask, matrix) of a source sample. Rows that are not vectors of the most common length are
+    left out, so one malformed source row cannot stop training or the health check."""
+    vecs = [_to_vec(v) for v in pdf[vec_col].values]
+    dims = [v.shape[0] if v is not None and v.ndim == 1 else 0 for v in vecs]
+    counts = np.bincount(dims, minlength=1) if dims else np.zeros(1, "int64")
+    counts[0] = 0
+    keep = np.asarray(dims, dtype="int64") == int(counts.argmax()) if counts.any() else np.zeros(len(dims), bool)
+    if not keep.any():
+        return keep, np.zeros((0, 0), "float32")
+    return keep, np.vstack([v for v, k in zip(vecs, keep) if k]).astype("float32")

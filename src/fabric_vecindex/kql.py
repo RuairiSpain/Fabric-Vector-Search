@@ -273,10 +273,11 @@ def disable_update_policy(n: KqlNames, v: int) -> str:
 
 
 def drop_version_commands(n: KqlNames, v: int):
+    # The index table goes first: its update policy calls the assign function and reads the centroids.
     return [
-        f".drop function {_q(n.assign_fn(v))} ifexists",
         f".drop table {_q(n.index(v))} ifexists",
         f".drop table {_q(n.centroids(v))} ifexists",
+        f".drop function {_q(n.assign_fn(v))} ifexists",
     ]
 
 
@@ -309,6 +310,21 @@ def orphan_ids_query(n: KqlNames, v: int, limit: int = 100_000) -> str:
     """Index ids that no longer exist in the source (deleted, purged or expired)."""
     return (f"{_q(n.index(v))} | distinct id | join kind=leftanti ({_q(n.source_table)} | project id = "
             f"tostring({_q(n.id_column)}) | distinct id) on id | take {int(limit)}")
+
+
+def published_versions_query(n: KqlNames) -> str:
+    """Every version that has been active."""
+    return f"{_q(n.state)} | where status == 'active' | distinct index_version"
+
+
+def superseded_rows_query(table: str, ids: Iterable[str], until_iso: str) -> str:
+    """Index rows of these ids whose source revision is at or before until_iso."""
+    lst = ", ".join(s(i) for i in ids)
+    return f"{_q(table)} | where id in ({lst}) and todatetime(source_at) <= datetime({until_iso})"
+
+
+def delete_superseded_rows_command(table: str, ids: Iterable[str], until_iso: str) -> str:
+    return f".delete table {_q(table)} records <| {superseded_rows_query(table, ids, until_iso)}"
 
 
 def delete_ids_command(table: str, ids: Iterable[str], purge: bool = False, database: Optional[str] = None) -> str:

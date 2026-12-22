@@ -17,7 +17,7 @@ source and local contracts changed; it does not imply live-service verification.
 | L2 | Fixed: caught-up Spark tails unpersist; delete-only CDF changes still suppress stale IDs. |
 | L3 | Fixed: wrapped-key reads filter the exact index namespace before aggregation, then honor latest tombstones. |
 | L4 | Fixed: pushdown accepts a bounded scalar grammar and allowlisted calls; the indexer checks source columns. |
-| L5 | Fixed locally: explicit tag lookup, annotated tag peeling, and branch fallback only on HTTP 404. Workflow pins themselves were not changed. |
+| L5 | Fixed locally: explicit tag lookup, annotated tag peeling, and branch fallback only on HTTP 404. Workflow actions are pinned to commit SHAs, checked in the core workflow. |
 | L6 | Fixed locally: duplicate compaction is bounded and counts only confirmed removals with visible replacements. |
 | Search and suggestion sort validation | Fixed: `SearchClient.suggest` shares ordinary search's schema and direction checks. HTTP `/search` accepts a comma-separated `orderby` string or an array of strings; `/suggest` accepts a comma-separated string. Shared mode returns HTTP 400 with `invalid order_by` for invalid sort types, clauses, or fields, without disclosing field names or sortable status. Other errors retain their existing handling, and isolated trusted HTTP and direct SDK callers receive detailed sort diagnostics. Endpoint-backed servers without a locally bound schema still reject ordered suggestions before forwarding; unordered suggestions still pass through. |
 
@@ -39,5 +39,4 @@ Generated KQL is current.
 
 **Release gates.** Live Eventhouse behavior, Fabric identity/tenant isolation, Spark and Delta
 integration, pruning metrics and deployment remain unverified. Existing wheels were not rebuilt or
-attested and do not establish release evidence. Separately, the offline pin check reports 27
-unpinned workflow references; actual commit SHAs and CI release evidence still need verification.
+attested and do not establish release evidence. CI release evidence still needs verification.

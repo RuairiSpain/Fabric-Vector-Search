@@ -1,4 +1,4 @@
-import os, sys, threading, unittest
+import os, sys, threading, time, unittest
 from datetime import datetime, timedelta, timezone
 from types import ModuleType
 from unittest.mock import patch
@@ -962,26 +962,64 @@ class TestRound3(unittest.TestCase):
                 st.assign_and_write(1, np.ones((1, 2)), "2026-12-20T00:00:00Z", "2026-12-20T01:00:00Z")
             assign.assert_not_called()
 
-    def test_eventhouse_replay_rejects_unassignable_latest_revision(self):
+    def _quarantine(self, total, assigned):
+        """assign_and_write over a fake source of ids 0..total-1 where only the first `assigned` have valid vectors."""
         st = eh.EventhouseStore(None, KUSTO, "db", "Docs", trusted_hosts=KUSTO_HOSTS)
         st._require_ordered_schema = lambda _: None
+        st._partitioned = lambda _: False
 
         class Frame:
-            def __init__(self, size): self.size = size
+            def __init__(self, ids): self.ids = list(ids)
             def cache(self): return self
-            def count(self): return self.size
+            def count(self): return len(self.ids)
             def where(self, predicate): return self
             def take(self, limit): return []
             def unpersist(self): pass
+            def withColumn(self, *_): return self
+            def select(self, *_): return self
+            def join(self, other, on, how):
+                assert (on, how) == ("id", "left_anti")
+                return Frame(i for i in self.ids if i not in set(other.ids))
+            def collect(self): return [{"id": i} for i in self.ids]
 
-        st._assignment_source = lambda *_: Frame(1)
-        st._spark_write = lambda *_: self.fail("a range with an unassignable latest revision cannot be published")
+        st._assignment_source = lambda *_: Frame(str(i) for i in range(total))
+        written, commands, logs = [], [], []
+        st._spark_write = lambda df, *_, **__: written.extend(df.ids)
+        st.cmd_rows = lambda c: commands.append(c) or []
+        st.query = lambda q: [{"Count": len(written) if "write_id" in q else 0}]
+        st.log = lambda action, version, details: logs.append((action, details))
+        self._assigned = Frame(str(i) for i in range(assigned))
+        run = lambda after: st.assign_and_write(1, np.ones((1, 2)), after, "2026-12-20T01:00:00Z")
+        return run, written, commands, logs
+
+    def test_eventhouse_sets_invalid_vectors_aside_and_removes_their_old_rows(self):
+        for after in ("2026-12-20T00:00:00Z", None):
+            with self.subTest(after=after):
+                run, written, commands, logs = self._quarantine(5, 3)
+                sql = ModuleType("pyspark.sql")
+                sql.functions = type("F", (), {n: staticmethod(lambda value: value) for n in ("to_json", "lit")})
+                with patch.dict(sys.modules, {"pyspark.sql": sql}), \
+                        patch.object(eh, "assign_dataframe", return_value=self._assigned), \
+                        self.assertWarnsRegex(RuntimeWarning, "2 source rows have an invalid vector.*'3', '4'"):
+                    self.assertEqual(run(after), 3)
+                self.assertEqual(written, ["0", "1", "2"])
+                self.assertEqual(logs, [("invalid_vectors_skipped", {"count": 2, "ids": ["3", "4"]})])
+                if after is None:                            # a new version holds no older rows
+                    self.assertEqual(commands, [])
+                else:                                        # a newer revision written meanwhile must survive
+                    self.assertEqual(len(commands), 1)
+                    self.assertTrue(commands[0].startswith(".delete table Docs_VecIndex_v1 records"))
+                    self.assertIn('id in ("3", "4") and todatetime(source_at) <= datetime(2026-12-20T01:00:00', commands[0])
+
+    def test_eventhouse_refuses_when_too_many_vectors_are_invalid(self):
+        run, written, commands, logs = self._quarantine(300, 150)
         sql = ModuleType("pyspark.sql")
         sql.functions = None
         with patch.dict(sys.modules, {"pyspark.sql": sql}), \
-                patch.object(eh, "assign_dataframe", return_value=Frame(0)):
-            with self.assertRaisesRegex(RuntimeError, "could assign only 0 of 1 latest"):
-                st.assign_and_write(1, np.ones((1, 2)), "2026-12-20T00:00:00Z", "2026-12-20T01:00:00Z")
+                patch.object(eh, "assign_dataframe", return_value=self._assigned), \
+                self.assertRaisesRegex(RuntimeError, "could assign only 150 of 300 latest"):
+            run("2026-12-20T00:00:00Z")
+        self.assertEqual((written, commands, logs), ([], [], []))
 
     def test_to_json_writes_null_for_nan_and_inf(self):
         s = to_json({"a": float("nan"), "b": [float("inf"), 1.5], "c": np.float32("nan"), "d": np.int64(3)})
@@ -1176,15 +1214,15 @@ class TestRound3(unittest.TestCase):
         st._read_pending_publication = lambda: None
         mgr = VectorIndexManager(st, keep_versions=2, verbose=False)
         mgr._owner = "held"
-        st.rollback_generations = lambda: [3, 5, 9]
+        st.published_versions = lambda: [3, 5, 9]
         dropped = []
         st.drop_retained_version = lambda version, *_: dropped.append(version)
         mgr._drop_old(9)
         self.assertEqual(dropped, [3])
         dropped.clear()
-        st.rollback_generations = lambda: None
+        st.published_versions = lambda: None
         mgr._drop_old(9)
-        st.rollback_generations = lambda: [3, 5]  # active absent from the inventory
+        st.published_versions = lambda: [3, 5]  # active absent from the inventory
         mgr._drop_old(9)
         self.assertEqual(dropped, [])
 
@@ -1216,7 +1254,7 @@ class TestRound3(unittest.TestCase):
             st.activate(old, new)
         self.assertEqual(writes, [])
 
-    def test_eventhouse_incomplete_historical_coverage_blocks_rollback_and_pruning(self):
+    def test_eventhouse_incomplete_historical_coverage_blocks_rollback_but_not_pruning(self):
         st = eh.EventhouseStore(None, KUSTO, "db", "Docs", trusted_hosts=KUSTO_HOSTS)
         old = make_state(np.ones((10, 2)), np.ones((2, 2)), nprobe=2)
         old.index_version, old.watermark = 5, "2026-12-20T00:00:00Z"
@@ -1230,22 +1268,33 @@ class TestRound3(unittest.TestCase):
         st._rollback_centroids = lambda _: np.ones((2, 2))
         st._ordered_schema = lambda _: True
         st.cmd_rows = lambda c: [{"TableName": t} for t in tables if c.startswith(
-            ".show tables | project") or f'"{t}"' in c]
+            ".show tables | where TableName startswith") or f'"{t}"' in c]
         st.query = lambda c: ([{"index_version": 5}, {"index_version": 9}] if "distinct index_version" in c
                               else [{"id": "single-surviving-row"}])
         effects = []
         st.cmd = st.write_state = effects.append
-        self.assertIsNone(st.rollback_generations())
+        self.assertEqual(st.published_versions(), [5, 9])
         with self.assertRaisesRegex(StaleStateError, "coverage"):
             st.activate(old, active)
-        with self.assertRaisesRegex(StaleStateError, "coverage"):
-            st.drop_version(5)
+        with self.assertRaisesRegex(StaleStateError, "active index"):
+            st.drop_version(9)
+        with self.assertRaisesRegex(StaleStateError, "unpublished"):
+            st.drop_version(7)
         req = IndexState.from_json(active.to_json())
         req.status = "building"
         st.read_state = lambda: old
         with self.assertRaisesRegex(StaleStateError, "freshly built unpublished"):
             st.publish_activation(req, old, "operator")
         self.assertEqual(effects, [])
+        st.read_state = lambda: active
+        st._read_pending_publication = lambda: active
+        with self.assertRaisesRegex(StaleStateError, "pending"):
+            st.drop_version(5)
+        self.assertEqual(effects, [])
+        st._read_pending_publication = lambda: None
+        st.drop_version(5)
+        self.assertEqual(effects, [".drop table Docs_VecIndex_v5 ifexists", ".drop table Docs_VecCentroids_v5 ifexists",
+                                   f".drop function {st.names.assign_fn(5)} ifexists"])
 
     def test_eventhouse_retention_refuses_lease_loss_after_inventory(self):
         st = eh.EventhouseStore(None, KUSTO, "db", "Docs", trusted_hosts=KUSTO_HOSTS)
@@ -1254,7 +1303,7 @@ class TestRound3(unittest.TestCase):
         st.read_state = lambda: active
         st.holds_lock = lambda _: False
         st.list_versions = lambda: [3, 5, 9]
-        st.rollback_generations = lambda: [3, 5, 9]
+        st.published_versions = lambda: [3, 5, 9]
         mgr = VectorIndexManager(st, verbose=False)
         mgr._owner = "lost"
         st.drop_retained_version = lambda *_: self.fail("a lost lease must not drop a generation")
@@ -1273,6 +1322,75 @@ class TestRound3(unittest.TestCase):
         st.query = lambda _: [{"id": "ambiguous"}]
         with self.assertRaisesRegex(StaleStateError, "unordered duplicate IDs"):
             st._check_rollback_target(old)
+
+    def test_long_job_renews_its_lease_and_stops_when_it_is_lost(self):
+        st = LeaseStore(blobs(100, 4, 5))
+        renewed = []
+        st.renew_lock = lambda owner, op, ttl: renewed.append((owner == st.holder, op, ttl)) or st.holds_lock(owner)
+        m = VectorIndexManager(st, verbose=False, lock_ttl_minutes=8)
+        self.assertEqual(m._heartbeat_seconds, 120)
+        m._heartbeat_seconds = 0.01
+        with m._locked("job"):
+            deadline = time.monotonic() + 10
+            while len(renewed) < 3 and time.monotonic() < deadline:
+                time.sleep(0.01)
+        self.assertGreaterEqual(len(renewed), 3)
+        self.assertEqual(set(renewed), {(True, "job", 8)})
+        count = len(renewed)
+        time.sleep(0.05)
+        self.assertEqual(len(renewed), count)                # no renewal after release
+        self.assertFalse([t for t in threading.enumerate() if t.name == "vecindex-lease"])
+        with self.assertRaises(StaleStateError), m._locked("job"):
+            st.holder = "someone else"
+            m._check_lease()
+
+    def test_eventhouse_renewal_extends_only_a_held_lease(self):
+        st = eh.EventhouseStore(None, KUSTO, "db", "Docs", trusted_hosts=KUSTO_HOSTS)
+        sent, holder = [], ["me"]
+        st.cmd_rows = lambda c: sent.append(c) or []
+        st.query = lambda _: [{"owner": holder[0]}]
+        self.assertTrue(st.renew_lock("me", "full_index", 240))
+        self.assertEqual(len(sent), 1)
+        self.assertIn("now() + 240m", sent[0])
+        holder[0] = "other"
+        self.assertFalse(st.renew_lock("me", "full_index", 240))
+        self.assertEqual(len(sent), 1)
+
+    def test_watermark_lag_from_config_reaches_the_store(self):
+        def lag(**cfg):
+            st = eh.EventhouseStore(None, KUSTO, "db", "Docs", trusted_hosts=KUSTO_HOSTS, watermark_lag_minutes=9)
+            VectorIndexManager(st, IndexConfig(**cfg), verbose=False)
+            return st.lag
+        self.assertEqual((lag(), lag(watermark_lag_minutes=2)), (9, 2))
+
+    def test_tune_nprobe_logs_the_new_value(self):
+        from types import SimpleNamespace
+        from fabric_vecindex import manager as mod
+        st = MemoryStore(blobs(3000, 16, 30))
+        m = VectorIndexManager(st, IndexConfig(nlist=16, min_rows_for_index=10, validation_queries=20), verbose=False)
+        old = m.full_index().nprobe
+        decision = SimpleNamespace(action="tune_nprobe", new_nprobe=old + 3, reasons=[], warnings=[], as_dict=dict)
+        with patch.object(mod, "decide_reindex", return_value=decision):
+            m.maintain(run_incremental=False)
+        self.assertEqual(st.read_state().nprobe, old + 3)
+        self.assertEqual([d for a, _, d in st.logs if a == "tune_nprobe"], [{"nprobe": old + 3, "previous": old}])
+
+    def test_source_sample_leaves_malformed_vectors_out(self):
+        import pandas as pd
+        from fabric_vecindex.stores.spark_common import collect_sample
+        keep, x = collect_sample(pd.DataFrame({"embedding": ["[1,2]", "[1]", None, "oops", "[3,4]", '["a",1]', "[[1,2]]"]}))
+        self.assertEqual((keep.tolist(), x.tolist()), ([True, False, False, False, True, False, False], [[1, 2], [3, 4]]))
+        self.assertEqual(collect_sample(pd.DataFrame({"embedding": []}))[1].shape, (0, 0))
+
+    def test_parse_iso_accepts_kusto_and_utc_forms_on_every_python(self):
+        from datetime import datetime, timezone
+        from fabric_vecindex.state import parse_iso
+        want = datetime(2026, 12, 20, 1, 2, 3, 123456, timezone.utc)
+        for s in ("2026-12-20T01:02:03.1234567Z", "2026-12-20T01:02:03.123456+00:00"):
+            self.assertEqual(parse_iso(s), want)
+        self.assertEqual(parse_iso("2026-12-20T01:02:03.5Z").microsecond, 500000)
+        with self.assertRaises(ValueError):
+            parse_iso("yesterday")
 
     def test_maintain_reports_collapsed_duplicates(self):
         x = blobs(3000, 16, 30)

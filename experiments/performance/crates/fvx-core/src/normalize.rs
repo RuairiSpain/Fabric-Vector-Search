@@ -24,7 +24,9 @@ pub fn l2_normalize_inplace(x: &mut [f32], d: usize, eps: f32) -> Result<()> {
 pub fn truncate(x: &[f32], d: usize, dim: usize, renormalize: bool, eps: f32) -> Result<Vec<f32>> {
     let n = rows_of(x, d, "x")?;
     if dim == 0 || dim > d {
-        return Err(crate::FvxError::Value(format!("truncate dimension {dim} must be in 1..={d}")));
+        return Err(crate::FvxError::Value(format!(
+            "truncate dimension {dim} must be in 1..={d}"
+        )));
     }
     let mut out = vec![0f32; n * dim];
     out.par_chunks_mut(dim)

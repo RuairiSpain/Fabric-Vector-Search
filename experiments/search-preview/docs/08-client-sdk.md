@@ -111,7 +111,7 @@ Direct Eventhouse resolves the current source revision before authorization and 
 ambiguous eligible revisions. Later pages recheck authorization; neither they nor repeated
 hosted requests promise a cross-request snapshot.
 
-The checked-in core `0.2.1` wheel can still run direct browse with the same current-row and
+Older core `0.2.1` wheels can still run direct browse with the same current-row and
 ambiguity checks. Indexed Eventhouse retrieval requires a core that confirms active state and
 attests assignments by source revision; when either capability is missing, the SDK and
 notebook backend reject indexed retrieval rather than silently switching to exact scoring.

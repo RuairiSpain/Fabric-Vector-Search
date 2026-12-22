@@ -205,9 +205,12 @@ class LakehouseSearchBackend(SearchBackend):
         return self.store._source_df()
 
     def _allowed(self, flt: Optional[Expr]):
-        if flt is None:
+        # only the change feed shows deletes: in the other modes, check that the source row still exists
+        if flt is None and self.store.change_mode not in ("column", "antijoin"):
             return None
         from pyspark.sql import functions as F
+        if flt is None:
+            return self._src().select(F.col(self.store.id_col).cast("string").alias("id"))
         return self._src().where(to_spark_sql(flt)).select(F.col(self.store.id_col).cast("string").alias("id"))
 
     def index_info(self):

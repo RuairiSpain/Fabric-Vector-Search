@@ -24,7 +24,7 @@ import numpy as np
 from .config import QUERY_EFFORT_NPROBE_FACTOR, IndexConfig, ReindexPolicy
 from .health import compute_health, decide_reindex
 from .ivf import IVFSearcher, autotune_nprobe, exact_search, recall_at_k
-from .state import IndexState, utcnow
+from .state import IndexState, parse_iso, utcnow
 from .stores.base import ChangeFeedUnavailable, IndexBusyError, StaleStateError
 from .trainer import assign, quantization_mse, train_centroids
 from .vectors import prepare_vectors
@@ -34,7 +34,7 @@ def _parse_ts(s: Optional[str]) -> Optional[datetime]:
     if not s:
         return None
     try:
-        d = datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+        d = parse_iso(s)
         return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
     except ValueError:
         return None
@@ -46,12 +46,15 @@ class VectorIndexManager:
                  lock_ttl_minutes: int = 240, reconcile_deletes: bool = True):
         """train_sample_max_bytes caps the rows sampled to the driver for training and validation
         (rows x dim x 4 bytes), so a large table cannot exhaust driver memory.
-        lock_ttl_minutes: a lease older than this is treated as abandoned (crashed job).
+        lock_ttl_minutes: a lease not renewed for this long is treated as abandoned (crashed job).
+        A running job renews its lease in the background every quarter of this time.
         reconcile_deletes: maintain() removes index rows whose source row is gone."""
         self.store = store
         self.cfg = config or IndexConfig()
         self.policy = policy or ReindexPolicy()
         self.store.metric = self.cfg.metric
+        if self.cfg.watermark_lag_minutes is not None and hasattr(self.store, "lag"):
+            self.store.lag = int(self.cfg.watermark_lag_minutes)
         self.train_sample_max_bytes = int(train_sample_max_bytes)
         self.keep_versions = max(1, int(keep_versions))
         self.verbose = verbose
@@ -60,6 +63,8 @@ class VectorIndexManager:
         self._owner = None
         self._thread_lock = threading.RLock()
         self._lock_depth = 0
+        self._heartbeat_seconds = max(1.0, self.lock_ttl_minutes * 60 / 4)
+        self._lease_write = threading.Lock()     # a renewal must not overlap a publication: both write the lease
 
     def _say(self, *a):
         if self.verbose:
@@ -79,16 +84,45 @@ class VectorIndexManager:
                     raise IndexBusyError(f"{op}: another job holds the index lease; try again later")
                 self._owner = owner
             self._lock_depth += 1
+            stop = None
             try:
                 if outer:
-                    self.store.recover_publication(self._owner)
+                    stop = self._start_heartbeat(owner, op)
+                    with self._lease_write:
+                        self.store.recover_publication(self._owner)
                 yield
             finally:
                 self._lock_depth -= 1
                 if outer:
+                    if stop is not None:
+                        stop()
                     self._release_lease()
         finally:
             self._thread_lock.release()
+
+    def _start_heartbeat(self, owner: str, op: str):
+        """Renew the lease in the background, so a job may run longer than the TTL. Returns stop()."""
+        done = threading.Event()
+
+        def beat():
+            while not done.wait(self._heartbeat_seconds):
+                try:
+                    with self._lease_write:
+                        if done.is_set():
+                            return
+                        if not self.store.renew_lock(owner, op, self.lock_ttl_minutes):
+                            self._say("the index lease was lost; this job stops at its next check")
+                            return
+                except Exception as e:  # noqa: BLE001 - tried again at the next beat
+                    self._say(f"could not renew the index lease ({e}); will try again")
+
+        t = threading.Thread(target=beat, name="vecindex-lease", daemon=True)
+        t.start()
+
+        def stop():
+            done.set()
+            t.join(timeout=60)
+        return stop
 
     def _release_lease(self):
         try:
@@ -112,7 +146,8 @@ class VectorIndexManager:
             expected = state
         self._check_active(expected)
         self._check_lease()
-        self.store.publish_watermark(state, expected, self._owner)
+        with self._lease_write:
+            self.store.publish_watermark(state, expected, self._owner)
 
     # ------------------------------------------------------------------ full index
     def _sample_budget(self, prev: Optional[IndexState], watermark, want_train: int, want_val: int, nlist: int):
@@ -214,7 +249,8 @@ class VectorIndexManager:
                                   "train_seconds": res.seconds, "nprobe_curve": curve})
         self._check_active(prev)
         self._check_lease()
-        st.publish_activation(state, prev, self._owner)
+        with self._lease_write:
+            st.publish_activation(state, prev, self._owner)
         st.log("full_index", version, {"rows": rows, "nlist": nlist, "nprobe": nprobe, "recall": recall,
                                        "baseline_mse": baseline_mse, "backend": res.backend, "reason": reason,
                                        "train_mode": mode, "effort": cfg.effective_settings()})
@@ -228,14 +264,15 @@ class VectorIndexManager:
             return  # publication is not confirmed
         expected = IndexState.from_json(current.to_json())
         try:
-            if self.store.supports_rollback_retention:
-                inventory = self.store.rollback_generations()
+            if self.store.tracks_published_versions:
+                inventory = self.store.published_versions()
                 prior = sorted({v for v in inventory or [] if v != active}, reverse=True)
                 old = prior[self.keep_versions - 1:] if inventory is not None and active in inventory else []
             else:
                 keep_from = active - self.keep_versions + 1
                 old = [v for v in self.store.list_versions() or [] if v < keep_from]
-        except Exception:
+        except Exception as e:
+            self._say(f"old versions were not cleaned up ({e})")
             return
         for v in sorted(old):
             self._check_active(expected)
@@ -367,7 +404,7 @@ class VectorIndexManager:
                 tuned = IndexState.from_json(state.to_json())
                 tuned.nprobe = int(decision.new_nprobe)
                 self._commit(tuned, state)
-                st.log("tune_nprobe", state.index_version, {"nprobe": state.nprobe})
+                st.log("tune_nprobe", state.index_version, {"nprobe": tuned.nprobe, "previous": state.nprobe})
             elif decision.action == "reindex":
                 new_state = self._full_index(reason="auto: " + "; ".join(decision.reasons), force=False)
                 out["new_version"] = new_state.index_version

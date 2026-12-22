@@ -1,5 +1,16 @@
 # Changelog
 ## Unreleased
+### Review fixes: Lakehouse overwrite, Eventhouse clean-up, CI
+- **Lakehouse source overwrite.** In `cdf` mode, overwriting the source with the same ids no longer makes `search`, `incremental_index` and `maintain` fail: a delete plus one insert in one commit is an update. An id with several new rows in one commit is left out and reported instead of blocking every search (Spark and Spark-free stores).
+- **Lakehouse deletes.** In `column` and `antijoin` mode, search no longer returns rows deleted from the source before `maintain()` ran. This costs one extra Spark job per search.
+- **Eventhouse version clean-up.** `keep_versions` now works: older published versions are dropped after a rebuild. Before, they were never deleted. `VectorStore.rollback_generations` is replaced by `published_versions`, `supports_rollback_retention` by `tracks_published_versions`.
+- **Eventhouse invalid vectors.** A few bad vectors no longer stop indexing: they are set aside, their older index rows are removed, and they are logged. Many at once still stop the job.
+- **Malformed vectors** in the training or drift sample are left out (both Spark stores).
+- **Lease renewal.** A running job renews its lease, so builds longer than `lock_ttl_minutes` no longer fail.
+- **`IndexConfig.watermark_lag_minutes`** now sets the store's lag; its default is `None` (keep the store's setting). The `tune_nprobe` log entry records the new value and the previous one.
+- **Python 3.10 and 3.11.** The preview SDK imports again (f-strings that needed 3.12), and timestamps with seven fraction digits parse on 3.10.
+- **experiments/performance.** Works with DuckDB 2.x; the index stays sorted by `cluster_id` with deltalake 1.4 and later (written in chunks, one commit each); PyO3 and rust-numpy 0.29 (RUSTSEC-2025-0020, RUSTSEC-2026-0177); `Cargo.lock` is committed.
+- **CI.** New `core` workflow: unit tests on 3.10 to 3.13, generated files, action pins, and the Lakehouse store on real Spark and Delta (`tests_spark/`). All actions are pinned to commit SHAs. The README describes building the wheel, since no release is published.
 ### fabric_vecindex 0.2.1: remaining review items
 - **JSON.** State and log details are written with `allow_nan=False`; NaN and infinity become `null` (`state.to_json`), so the KQL and Delta rows always hold valid JSON.
 - **Eventhouse identity (breaking).** `cluster_uri` must be an HTTPS origin with an exact operator-approved hostname in `trusted_hosts=`, including when using a custom token provider. Cluster-scoped identity is the default; the `kusto` compatibility fallback is opt-in.
