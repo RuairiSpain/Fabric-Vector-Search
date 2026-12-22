@@ -59,8 +59,8 @@ MIN_HOURS_BETWEEN_REINDEX = 12
 ''', tags=["parameters"])
 
 SETUP = code('''
-from fabric_vecindex import IndexConfig, ReindexPolicy
-from fabric_vecindex.manager import VectorIndexManager
+from fabric_search._indexing import IndexConfig, ReindexPolicy
+from fabric_search._indexing.manager import VectorIndexManager
 
 # Operator configuration: edit in the notebook, not in pipeline parameters.
 TRUSTED_KUSTO_HOSTS = ("<eventhouse-query-host>.kusto.fabric.microsoft.com",)
@@ -68,13 +68,13 @@ ALLOW_GENERIC_KUSTO_AUDIENCE = False   # opt in only if cluster-scoped identity 
 
 def make_store():
     if STORE == "eventhouse":
-        from fabric_vecindex.stores.eventhouse import EventhouseStore
+        from fabric_search._indexing.stores.eventhouse import EventhouseStore
         s = EventhouseStore(spark, KUSTO_URI, KUSTO_DATABASE, SOURCE_TABLE, ID_COLUMN, VECTOR_COLUMN,
                             metric=METRIC, assign_mode=ASSIGN_MODE, trusted_hosts=TRUSTED_KUSTO_HOSTS,
                             allow_generic_kusto_audience=ALLOW_GENERIC_KUSTO_AUDIENCE)
         s.setup()                      # idempotent: state/log/lease tables + exact-search function
         return s
-    from fabric_vecindex.stores.lakehouse import LakehouseStore
+    from fabric_search._indexing.stores.spark_lakehouse import LakehouseStore
     return LakehouseStore(spark, SOURCE_TABLE, ID_COLUMN, VECTOR_COLUMN, metric=METRIC,
                           change_mode=CHANGE_MODE, change_column=CHANGE_COLUMN)
 
@@ -131,7 +131,7 @@ Schedule this every 5–60 minutes (Fabric notebook schedule or a pipeline).
 * If the change feed can no longer be read (vacuumed history), the run rebuilds the index instead.
 """), INSTALL, INSTALL_CODE, PARAMS, SETUP,
     code("""
-from fabric_vecindex.stores.base import IndexBusyError
+from fabric_search._indexing.stores.base import IndexBusyError
 try:
     rows = mgr.incremental_index()
     print(f"indexed {rows:,} new/changed rows")
@@ -216,8 +216,8 @@ Each check prints PASS/FAIL with its threshold.
 """), INSTALL, INSTALL_CODE, PARAMS,
     md("## Part A · Algorithm checks"),
     code("""
-from fabric_vecindex.validation import synthetic_embeddings, offline_benchmark, drift_simulation, live_validation, as_table
-from fabric_vecindex import IndexConfig
+from fabric_search._indexing.validation import synthetic_embeddings, offline_benchmark, drift_simulation, live_validation, as_table
+from fabric_search._indexing import IndexConfig
 
 USE_REAL_SAMPLE = False          # True: run Part A on a sample of your own table (needs the SETUP cell below first)
 raw = synthetic_embeddings(n=50_000, d=64, topics=200)

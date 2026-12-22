@@ -19,9 +19,9 @@ sys.path.insert(0, SRC)
 os.environ["PYTHONPATH"] = os.pathsep.join(p for p in (SRC, os.environ.get("PYTHONPATH")) if p)   # for the workers
 os.environ.setdefault("PYSPARK_PYTHON", sys.executable)
 
-from fabric_vecindex import IndexConfig  # noqa: E402
-from fabric_vecindex.manager import VectorIndexManager  # noqa: E402
-from fabric_vecindex.stores.lakehouse import LakehouseStore  # noqa: E402
+from fabric_search._indexing import IndexConfig  # noqa: E402
+from fabric_search._indexing.manager import VectorIndexManager  # noqa: E402
+from fabric_search._indexing.stores.spark_lakehouse import LakehouseStore  # noqa: E402
 
 DIM = 16
 CENTRES = np.random.default_rng(0).standard_normal((20, DIM))
@@ -32,7 +32,7 @@ def spark(tmp_path_factory):
     from delta import configure_spark_with_delta_pip
     from pyspark.sql import SparkSession
     home = tmp_path_factory.mktemp("spark")
-    b = (SparkSession.builder.master("local[4]").appName("fabric_vecindex")
+    b = (SparkSession.builder.master("local[4]").appName("fabric_search._indexing")
          .config("spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension")
          .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog")
          .config("spark.sql.shuffle.partitions", "4").config("spark.ui.enabled", "false")

@@ -1,8 +1,0 @@
-target/
-dist/
-*.so
-*.pyd
-__pycache__/
-*.egg-info/
-.venv/
-benchmarks/results/*.csv

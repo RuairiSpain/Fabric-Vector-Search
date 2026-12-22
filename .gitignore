@@ -9,3 +9,7 @@ __pycache__/
 spark-warehouse/
 metastore_db/
 derby.log
+/native/target/
+*.so
+*.pyd
+/benchmarks/results/*.csv

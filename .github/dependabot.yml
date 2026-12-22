@@ -1,22 +1,14 @@
 version: 2
 updates:
   - package-ecosystem: cargo
-    directory: /experiments/performance
+    directory: /native
     schedule: { interval: weekly }
     groups:
       rust-deps: { patterns: ["*"] }
   - package-ecosystem: pip
-    directory: /experiments/performance
-    schedule: { interval: weekly }
-  - package-ecosystem: pip
     directory: /
     schedule: { interval: weekly }
-  - package-ecosystem: pip
-    directory: /experiments/search-preview
-    schedule: { interval: weekly }
-  # Keeps third-party actions current. Workflows should reference actions by full commit SHA
-  # (with the tag in a comment, e.g. "uses: owner/action@<40-char sha> # v2"); dependabot then
-  # updates the SHA and the comment together.
+  # Workflows reference actions by full commit SHA with the tag in a comment; dependabot updates both.
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
