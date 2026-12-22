@@ -184,4 +184,4 @@ Round 1:
 ## 0.1.0 (2026-12-20)
 * First pre-release: e-means IVF index for Eventhouse and Lakehouse; full, partial and auto re-index;
   admin re-index policy; validation suite; five Fabric notebooks; KQL templates; docs.
-* Verified offline (unit tests and synthetic benchmarks). Live Fabric verification is Phase 1 of docs/IMPLEMENTATION_PLAN.md.
+* Verified offline (unit tests and synthetic benchmarks). Live Fabric verification remains open.
