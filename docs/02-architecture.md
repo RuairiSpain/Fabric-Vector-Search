@@ -27,7 +27,7 @@ flowchart TB
 
     subgraph fabric["Microsoft Fabric workspace"]
         mcpserver["<b>Eventhouse MCP server</b><br/>Microsoft, preview<br/>does not use this SDK"]
-        endpoint["<b>Eventhouse query endpoint</b><br/>https://&lt;id&gt;.kusto.fabric.microsoft.com"]
+        endpoint["<b>Eventhouse query endpoint</b><br/>https://xxxx.kusto.fabric.microsoft.com"]
         db[("<b>KQL database</b><br/>documents<br/>e-means vector index<br/>index definitions")]
         job["<b>Notebook or job</b><br/>SearchIndexClient.build_index()"]
         lake[("<b>Lakehouse</b><br/>tables, files")]
