@@ -3,9 +3,10 @@
 //
 // Copy it to fvs_aliases.jsonc (Lakehouse Files/ or next to your notebooks), replace the <...> values
 // and run:
-//       st = SearchTable(alias="MyTable"); st.build()          # first time
-//       st.search("your question")                              # any time
-//       st.refresh()                                            # scheduled: new / changed rows
+//       admin = SearchIndexClient.from_alias("MyTable")
+//       index = admin.create_index_from_alias("MyTable")        # first time, and after a change here
+//       admin.build_index(index.name)                           # first time, and on a schedule
+//       SearchClient.from_alias("MyTable").search("question")   # any time
 //
 // Values that differ per environment can come from variables instead (see fvs.env.sample), e.g.
 // FVS_EVENTHOUSE, FVS_DATABASE and FVS_AOAI_ENDPOINT, or FVS_MY_TABLE_TABLE to point this alias at
@@ -38,8 +39,7 @@
     // ---------------------------------------------------------------------------------------------
     // Defaults you get by leaving everything else out
     // ---------------------------------------------------------------------------------------------
-    // Names      index "<table>_search"; data source, skillset and indexer "<table>_search_source",
-    //            "_skills", "_indexer"; vector field "<text>_vector". st.describe() shows them all.
+    // Names      index "<table>_search"; vector field "<text>_vector"; with chunking, the key "chunk_id".
     // title / filters / columns / searchable
     //            none: hits return the key and text; no filtering until you add "filters".
     // embedding  deployment "text-embedding-3-small", 1536 dimensions, reuse_unchanged = true
@@ -49,11 +49,7 @@
     //            and search effort, 50 nearest neighbours fetched before ranking.
     // search     hybrid (keyword + vector, RRF), top 10 hits, semantic reranking on.
     // reranker   "feature": in-process, about 5 ms, reranks the top 50, 50,000-entry score cache.
-    // index      e-means vector index trained when Spark is available; automatic re-index when
-    //            cluster fit worsens 20%, half the rows are new, recall@10 < 0.90, the largest cluster
-    //            is 3x the mean, or the index is 30 days old; at most once every 12 hours.
-    // source     no change column: every refresh() re-reads the table (unchanged text is still not
-    //            re-embedded). Add options.source.change_column to read only changed rows.
+    // source     every build reads the whole table; unchanged text is not embedded again.
     // auth       "auto": the notebook identity in Fabric, otherwise DefaultAzureCredential.
   }
 }

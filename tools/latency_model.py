@@ -8,7 +8,7 @@ on your own Eventhouse. Anchors:
   series_cosine_similarity  ->  ~1.86M vectors / s / node.
   Its smallest table (25k vectors) took 0.03 s, which bounds the fixed query cost.
 * IVF: rows scored = N * nprobe / nlist * 1.15 (list-size imbalance). nlist follows
-  fabric_search._indexing IndexConfig (factor x sqrt(N) rounded to a power of 2, max 65536).
+  IndexConfig (factor x sqrt(N) rounded to a power of 2, max 65536).
 * No extent pruning is assumed for `cluster_id in (...)`: the int column is scanned in full
   (cheap), then only the probed rows are decoded and scored.
 

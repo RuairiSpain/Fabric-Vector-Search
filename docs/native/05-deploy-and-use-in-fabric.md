@@ -5,8 +5,8 @@
 * A Lakehouse with a Delta table holding an id column and an embedding column (`array<float>` or `array<double>`).
 * Recommended: Change Data Feed on the source, so partial indexing sees inserts, updates and deletes:
   `ALTER TABLE docs SET TBLPROPERTIES (delta.enableChangeDataFeed = true)` (Spark SQL, once).
-* The two wheels from a GitHub release (or the CI artifact): `fvx_perf-*.whl` and `fabric_vecindex-*.whl`.
-* For writes, supply `FastLakehouseStore(..., writer_coordinator=...)` in the notebook setup.
+* The two wheels from a GitHub release (or the CI artifact): `fabric_search-*.whl` and `fabric_search_native-*.whl`.
+* For writes, supply `DeltaLakehouseStore(..., writer_coordinator=...)` in the notebook setup.
   This is a callable taking the fully qualified sidecar lock-table URI and returning an
   exclusion context manager. It must acquire before entering (or raise `IndexBusyError` if
   busy) and prevent every other writer to the same physical sidecars from entering until exit
@@ -24,7 +24,7 @@
 ## 2. Install
 
 1. Lakehouse explorer → Files → new folder `wheels` → upload both wheels (or let the CI deploy job do it).
-2. Import notebooks `00`–`05` (Workspace → Import → Notebook → From this computer).
+2. Import the notebooks `00`–`05` of `notebooks/python` (Workspace → Import → Notebook → From this computer).
 3. Open each notebook, set the language to **Python** if Fabric did not keep it, and attach the lakehouse as default
    (the install cell reads `/lakehouse/default/Files/wheels`).
 4. Python notebooks cannot use Fabric Environments, so every notebook starts with a `%pip install --no-deps` cell
@@ -46,11 +46,11 @@ Expect:
 | `WORKSPACE_ID`, `LAKEHOUSE_ID`, `SCHEMA` | where the source table lives (GUIDs recommended; `SCHEMA="dbo"` for schema-enabled lakehouses) |
 | `SOURCE_TABLE`, `ID_COLUMN`, `VECTOR_COLUMN` | the table to index (read only) |
 | `METRIC` | `cosine` for semantic similarity — every stored and query vector is L2-normalised |
-| `BUILD_EFFORT`, `SEARCH_EFFORT`, `WARM_START` | same presets as the root package (root doc 08) |
+| `BUILD_EFFORT`, `SEARCH_EFFORT`, `WARM_START` | effort presets ([guide 08](../08-effort-presets-and-warm-start.md)) |
 | `CHANGE_MODE`, `CHANGE_COLUMN` | `cdf` / `column` / `antijoin` |
 | `VECTOR_CODEC`, `KEEP_ORIGINAL`, `OVERSAMPLING`, `TRUNCATE_DIMENSION` | storage and compression (doc 06) |
 | `THREADS` | Rust threads (default: all vCores) |
-| policy thresholds | same as root doc 05 |
+| policy thresholds | see [guide 05](../05-reindex-policy-and-thresholds.md) |
 
 Session size: Python notebooks default to 2 vCores / 16 GB. Uncomment the `%%configure` cell at the top (first cell
 run) to use more, e.g. `{"vCores": 8}`; valid sizes and their capacity-unit cost are in the Fabric documentation for

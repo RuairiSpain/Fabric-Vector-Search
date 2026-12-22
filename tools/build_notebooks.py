@@ -20,12 +20,12 @@ def nb(cells):
 
 INSTALL = md("""
 ### Install
-Recommended: add `fabric_vecindex-0.2.1-py3-none-any.whl`, `faiss-cpu>=1.16` and `azure-kusto-data`
+Recommended: add `fabric_search-1.0.0b1-py3-none-any.whl`, `faiss-cpu>=1.16` and `azure-kusto-data`
 to a **Fabric Environment** and attach it to this notebook (installs once, also on executors).
 For a quick trial, run the cell below instead (session-scoped install).
 """)
 INSTALL_CODE = code("""
-# %pip install /lakehouse/default/Files/fabric_vecindex/fabric_vecindex-0.2.1-py3-none-any.whl "faiss-cpu>=1.16" azure-kusto-data
+# %pip install /lakehouse/default/Files/wheels/fabric_search-1.0.0b1-py3-none-any.whl "faiss-cpu>=1.16" azure-kusto-data
 """)
 
 PARAMS = code('''
@@ -35,8 +35,8 @@ SOURCE_TABLE = "docs"            # existing table holding your embeddings (never
 ID_COLUMN = "id"                 # unique row id
 VECTOR_COLUMN = "embedding"      # Lakehouse: array<float>; Eventhouse: dynamic (Vector16 recommended)
 METRIC = "cosine"                # "cosine" for semantic similarity (vectors are L2-normalised), or "euclidean"
-BUILD_EFFORT = "balanced"        # "fast" | "balanced" | "accurate"  (like AI Search efConstruction)
-SEARCH_EFFORT = "balanced"       # "fast" | "balanced" | "accurate"  (like AI Search efSearch)
+BUILD_EFFORT = "balanced"        # "fast" | "balanced" | "accurate"
+SEARCH_EFFORT = "balanced"       # "fast" | "balanced" | "accurate"
 WARM_START = True                # re-index starts from the previous centroids when they still fit
 
 # Eventhouse only
@@ -59,8 +59,7 @@ MIN_HOURS_BETWEEN_REINDEX = 12
 ''', tags=["parameters"])
 
 SETUP = code('''
-from fabric_search._indexing import IndexConfig, ReindexPolicy
-from fabric_search._indexing.manager import VectorIndexManager
+from fabric_search.indexing import IndexConfig, ReindexPolicy, VectorIndexManager
 
 # Operator configuration: edit in the notebook, not in pipeline parameters.
 TRUSTED_KUSTO_HOSTS = ("<eventhouse-query-host>.kusto.fabric.microsoft.com",)
@@ -68,15 +67,15 @@ ALLOW_GENERIC_KUSTO_AUDIENCE = False   # opt in only if cluster-scoped identity 
 
 def make_store():
     if STORE == "eventhouse":
-        from fabric_search._indexing.stores.eventhouse import EventhouseStore
+        from fabric_search.indexing import EventhouseStore
         s = EventhouseStore(spark, KUSTO_URI, KUSTO_DATABASE, SOURCE_TABLE, ID_COLUMN, VECTOR_COLUMN,
                             metric=METRIC, assign_mode=ASSIGN_MODE, trusted_hosts=TRUSTED_KUSTO_HOSTS,
                             allow_generic_kusto_audience=ALLOW_GENERIC_KUSTO_AUDIENCE)
         s.setup()                      # idempotent: state/log/lease tables + exact-search function
         return s
-    from fabric_search._indexing.stores.spark_lakehouse import LakehouseStore
-    return LakehouseStore(spark, SOURCE_TABLE, ID_COLUMN, VECTOR_COLUMN, metric=METRIC,
-                          change_mode=CHANGE_MODE, change_column=CHANGE_COLUMN)
+    from fabric_search.indexing import SparkLakehouseStore
+    return SparkLakehouseStore(spark, SOURCE_TABLE, ID_COLUMN, VECTOR_COLUMN, metric=METRIC,
+                               change_mode=CHANGE_MODE, change_column=CHANGE_COLUMN)
 
 cfg = IndexConfig(metric=METRIC, build_effort=BUILD_EFFORT, search_effort=SEARCH_EFFORT, warm_start=WARM_START)
 policy = ReindexPolicy(mode=POLICY_MODE, mse_ratio_max=MSE_RATIO_MAX, new_rows_fraction_max=NEW_ROWS_FRACTION_MAX,
@@ -102,7 +101,7 @@ What happens:
 4. Auto-tune `nprobe` on a held-out sample to reach the recall target (default 0.95 @10).
 5. Activate the version atomically; keep the previous one for rollback.
 """), INSTALL, INSTALL_CODE, PARAMS, SETUP,
-    md("Effort presets (like AI Search efConstruction / efSearch): `IndexConfig(metric=METRIC, build_effort=\"fast\"|\"balanced\"|\"accurate\", search_effort=...)`. "
+    md("Effort presets: `IndexConfig(metric=METRIC, build_effort=\"fast\"|\"balanced\"|\"accurate\", search_effort=...)`. "
        "Explicit values win over presets: `nlist`, `nprobe`, `target_recall`, `nepochs`, `max_points_per_centroid`, `warm_start`, `backend` (`auto`, `faiss_emeans`, `builtin_emeans`, `faiss_kmeans`). "
        "See docs/08-effort-presets-and-warm-start.md."),
     code("""
@@ -131,7 +130,7 @@ Schedule this every 5–60 minutes (Fabric notebook schedule or a pipeline).
 * If the change feed can no longer be read (vacuumed history), the run rebuilds the index instead.
 """), INSTALL, INSTALL_CODE, PARAMS, SETUP,
     code("""
-from fabric_search._indexing.stores.base import IndexBusyError
+from fabric_search.indexing import IndexBusyError
 try:
     rows = mgr.incremental_index()
     print(f"indexed {rows:,} new/changed rows")
@@ -216,25 +215,24 @@ Each check prints PASS/FAIL with its threshold.
 """), INSTALL, INSTALL_CODE, PARAMS,
     md("## Part A · Algorithm checks"),
     code("""
-from fabric_search._indexing.validation import synthetic_embeddings, offline_benchmark, drift_simulation, live_validation, as_table
-from fabric_search._indexing import IndexConfig
+from fabric_search.indexing import IndexConfig, validation
 
 USE_REAL_SAMPLE = False          # True: run Part A on a sample of your own table (needs the SETUP cell below first)
-raw = synthetic_embeddings(n=50_000, d=64, topics=200)
-bench = offline_benchmark(raw, IndexConfig(metric=METRIC, build_effort=BUILD_EFFORT, search_effort=SEARCH_EFFORT), baselines=("numpy_lloyd",))
-display(as_table(bench["checks"]))
+raw = validation.synthetic_embeddings(n=50_000, d=64, topics=200)
+bench = validation.offline_benchmark(raw, IndexConfig(metric=METRIC, build_effort=BUILD_EFFORT, search_effort=SEARCH_EFFORT), baselines=("numpy_lloyd",))
+display(validation.as_table(bench["checks"]))
 """),
     code("""
-new_topics = synthetic_embeddings(n=6_000, d=64, topics=40, seed=99)
-display(as_table(drift_simulation(raw, new_topics)))
+new_topics = validation.synthetic_embeddings(n=6_000, d=64, topics=40, seed=99)
+display(validation.as_table(validation.drift_simulation(raw, new_topics)))
 """),
     md("## Part B · Live checks"), SETUP,
     code("""
 if USE_REAL_SAMPLE:
     _, sample = store.sample_source(50_000)
-    display(as_table(offline_benchmark(sample, IndexConfig(metric=METRIC, build_effort=BUILD_EFFORT, search_effort=SEARCH_EFFORT))["checks"]))
-checks = live_validation(mgr, n_queries=50, k=10)
-report = as_table(checks)
+    display(validation.as_table(validation.offline_benchmark(sample, IndexConfig(metric=METRIC, build_effort=BUILD_EFFORT, search_effort=SEARCH_EFFORT))["checks"]))
+checks = validation.live_validation(mgr, n_queries=50, k=10)
+report = validation.as_table(checks)
 display(report)
 assert report["result"].eq("PASS").all(), "validation failed - see FAIL rows"
 """),

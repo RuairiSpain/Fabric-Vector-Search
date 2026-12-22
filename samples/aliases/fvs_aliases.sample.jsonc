@@ -1,16 +1,20 @@
 // =====================================================================================================
-// fvs_aliases.sample.jsonc: a worked example of an alias file for fabric_vecsearch.preview.SearchTable
+// fvs_aliases.sample.jsonc: a worked example of an alias file for fabric_search
 //
 // What this file is for
-//   An alias is a short name for everything a search table needs: which source table and columns to
+//   An alias is a short name for everything an index over a table needs: which source table and columns to
 //   index, where the search index lives (Eventhouse + KQL database) and any options that differ from
 //   the defaults. Code then only says:
 //
-//       from fabric_vecsearch.preview.simple import SearchTable
-//       st = SearchTable(alias="SupportArticles")
+//       from fabric_search import SearchClient
+//       from fabric_search.indexes import SearchIndexClient
+//       admin = SearchIndexClient.from_alias("SupportArticles")
+//       admin.create_index_from_alias("SupportArticles")          # first time, and after a change here
+//       admin.build_index("support_articles_search")              # first time, and on a schedule
+//       SearchClient.from_alias("SupportArticles").search("...")  # any time
 //
 // Where the file is looked for (first match wins)
-//   1. SearchTable(alias=..., aliases_file="<path>")
+//   1. from_alias(..., aliases_file="<path>")
 //   2. environment variable FVS_ALIASES_FILE
 //   3. fvs_aliases.jsonc / fvs_aliases.json / search_tables.jsonc / search_tables.json in the working
 //      directory, /lakehouse/default/Files or /lakehouse/default/Files/search
@@ -42,18 +46,15 @@
 
     "options": {
       // The Azure OpenAI / Foundry resource that creates embeddings (Entra ID sign-in, no API keys).
-      "embedding": { "endpoint": "${FVS_AOAI_ENDPOINT}" },
-
-      // Admin thresholds for automatic re-indexing, agreed once for the whole team.
-      "index": { "recall_min": 0.90, "max_index_age_days": 30 }
+      "embedding": { "endpoint": "${FVS_AOAI_ENDPOINT}" }
     }
   },
 
   // ---------------------------------------------------------------------------------------------------
-  // SupportArticles: a full alias. It can build the index the first time (st.build()).
+  // SupportArticles: a full alias. It has what create_index_from_alias() needs.
   // ---------------------------------------------------------------------------------------------------
   "SupportArticles": {
-    // Free text for people reading the file; shown by SearchTable.aliases().
+    // Free text for people reading the file; not used by the code.
     "description": "Help-centre articles: long text, chunked, hybrid search with semantic reranking",
 
     // Source table in the notebook's default Lakehouse. It is read, never modified.
@@ -76,9 +77,7 @@
 
     "options": {
       "source": {
-        // Increases when a row changes, so refresh() embeds only new and changed rows.
-        "change_column": "modified_at",
-        // Rows where is_deleted = true are removed from the index on the next refresh().
+        // Rows where is_deleted = true are left out of the index.
         "delete_column": "is_deleted"
       },
       // Only the options that differ from the defaults (and from _defaults) are needed.
@@ -88,8 +87,8 @@
 
   // ---------------------------------------------------------------------------------------------------
   // SupportArticlesSummary: a SECOND index on the same table, over a different text column.
-  // index_suffix keeps its names apart: support_articles_summary_search, ..._indexer and so on. Without
-  // it, build() refuses to overwrite SupportArticles' index. Per-alias variables use the prefix
+  // index_suffix keeps its names apart: support_articles_summary_search. Without it, both
+  // aliases would name the same index. Per-alias variables use the prefix
   // FVS_SUPPORT_ARTICLES_SUMMARY_ (e.g. FVS_SUPPORT_ARTICLES_SUMMARY_TEXT=summary_v2).
   // ---------------------------------------------------------------------------------------------------
   "SupportArticlesSummary": {
@@ -134,7 +133,6 @@
     "options": {
       "source": {
         "type": "eventhouse",
-        "change_column": "IngestedAt",
         "where": "CreatedAt > ago(730d)"   // KQL predicate: index only this subset
       },
       "types": { "Severity": "Edm.Int32" } // override a column type read from the table
@@ -143,16 +141,13 @@
 
   // ---------------------------------------------------------------------------------------------------
   // SupportArticlesSearchOnly: a SHORT alias, for apps that only search.
-  // With only "table" (plus the location from _defaults), the key, columns and options are read from
-  // the definition that build() saved in the Eventhouse. It cannot build; it can search, refresh and
-  // reindex.
+  // With only "table" (plus the location from _defaults) it names the index and the database; the index
+  // definition is read from the Eventhouse. create_index_from_alias() needs a key and a text column.
   // ---------------------------------------------------------------------------------------------------
   "SupportArticlesSearchOnly": {
-    "description": "Same index as SupportArticles; settings read from the saved definition",
+    "description": "Same index as SupportArticles; for apps that only search",
     "table": "support_articles",
     "options": {
-      // Session overrides are fine (search, reranker, index thresholds, effort, auth).
-      "search": { "top": 5 },
       // An app running on Azure with a user-assigned managed identity.
       "auth": { "mode": "managed_identity", "client_id": "${APP_UAMI_CLIENT_ID:-}" }
     }

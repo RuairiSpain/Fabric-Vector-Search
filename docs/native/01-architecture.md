@@ -5,24 +5,23 @@
 ```
 Fabric Python notebook (1 node, 2-64 vCores)
 │
-├── fabric_vecindex.VectorIndexManager      unchanged: full / partial index, policy, presets, warm start, validation
+├── VectorIndexManager                      full / partial index, policy, presets, warm start, validation
 │        │ calls the VectorStore interface
 │        ▼
-├── fvx_perf.FastLakehouseStore             implements VectorStore without Spark
+├── DeltaLakehouseStore                     the store without Spark
 │        │
 │        ├── tableio.DeltaRsIO              DuckDB reads (filter / sample / stream Arrow batches)
 │        │                                  delta-rs writes, MERGE, DELETE, Change Data Feed, compaction
 │        ├── layout.SortedSpill             groups rows by cluster_id range in RAM, spills to local disk past a budget
 │        ├── codecs.Codec                   float32 / bfloat16 / float16 / int8 / binary encode, decode, score
-│        └── memsearch.MemoryIVF            in-RAM compressed IVF for millisecond queries
+│        └── memory_ivf.MemoryIVF           in-RAM compressed IVF for millisecond queries
 │
-└── fvx_perf.kernels  ──►  fvx_perf._native (Rust, PyO3, rayon)  or  fvx_perf._reference (NumPy)
-                             crates/fvx-py  ──►  crates/fvx-core
+└── fabric_search/_native/kernels.py  ──►  fabric_search_native (Rust, PyO3, rayon)  or  _reference.py (NumPy)
+                                           native/crates/fvx-py  ──►  native/crates/fvx-core
 ```
 
-`fvx_perf.accelerate()` also swaps `assign`, `_cluster_sums` and `l2_normalize` inside `fabric_vecindex`, so
-training, nprobe tuning and health checks use the Rust kernels whatever store is used (Spark Lakehouse,
-Eventhouse, or this one).
+All names on the left are imported from `fabric_search.indexing`. When `fabric-search-native` is installed, training,
+nprobe tuning and health checks use the Rust kernels with every store.
 
 ## Full build data flow
 

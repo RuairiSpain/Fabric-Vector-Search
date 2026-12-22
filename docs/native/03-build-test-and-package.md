@@ -1,6 +1,6 @@
 # 03 · Build, test and package
 
-All commands run in `experiments/performance` unless noted.
+Rust and maturin commands run in `native/`; Python commands run in the repository root.
 
 ## 1. Rust
 
@@ -16,7 +16,7 @@ needs a Python library.
 ## 2. Python extension (development build)
 
 ```bash
-maturin develop --release        # builds fvx_perf._native into the active venv (~1 min first time, seconds after)
+maturin develop --release        # in native/: builds fabric_search_native into the active venv (~1 min first time, seconds after)
 python -m pytest -q tests        # TestNativeParity now runs too (it is skipped without the module)
 FVX_FORCE_NUMPY=1 python -m pytest -q tests    # same tests on the NumPy fallback
 ```
@@ -35,19 +35,19 @@ Results go to `benchmarks/results/*.csv`. See doc 07 for what to record.
 Fabric runs Linux x86_64. Build one **abi3** wheel (works on every CPython ≥ 3.10) for **manylinux_2_28**:
 
 ```bash
-maturin build --release --manylinux 2_28 --out dist                 # on a Linux x86_64 machine
+maturin build --release --manylinux 2_28 --out ../dist              # on a Linux x86_64 machine
 # macOS / Windows / any machine with Docker:
-docker run --rm -v "$(pwd)/../..":/io -w /io/experiments/performance \
-  ghcr.io/pyo3/maturin build --release --manylinux 2_28 --out dist
-pip wheel --no-deps -w dist ../..                                    # root package wheel (pure Python)
-ls dist/   # fvx_perf-0.1.0-cp310-abi3-manylinux_2_28_x86_64.whl  fabric_vecindex-0.2.1-py3-none-any.whl
+docker run --rm -v "$(pwd)/..":/io -w /io/native \
+  ghcr.io/pyo3/maturin build --release --manylinux 2_28 --out ../dist
+pip wheel --no-deps -w ../dist ..                                    # fabric-search (pure Python)
+ls ../dist   # fabric_search-1.0.0b1-py3-none-any.whl  fabric_search_native-1.0.0b1-cp310-abi3-manylinux_2_28_x86_64.whl
 ```
 
 Check the wheel before shipping:
 ```bash
 python -m pip install dist/*.whl
-python -c "import fvx_perf, sys; print(fvx_perf.backend_info()); sys.exit(not fvx_perf.native_available())"
-FVX_TEST_INSTALLED=1 python -m pytest -q tests
+python -c "import fabric_search_native as n; print(n.__version__, n.cpu_features())"
+FABRIC_SEARCH_TEST_INSTALLED=1 python -m pytest -q tests
 ```
 
 ## 5. CPU targets
@@ -65,7 +65,7 @@ add runtime dispatch (`multiversion` crate) first — listed as a follow-up in d
 
 ## 6. Versioning
 
-* `version` in `Cargo.toml` (workspace) and `pyproject.toml` must match; CI fails the import check otherwise
-  (`_native.__version__` is the Cargo version).
-* Semantic versioning; record changes in the root `CHANGELOG.md` under "experiments/performance".
-* Tag `perf-vX.Y.Z` to release.
+* The version is in `src/fabric_search/_version.py`, `pyproject.toml`, `native/pyproject.toml` and `native/Cargo.toml`.
+  `tests/test_package.py` fails when they differ.
+* Semantic versioning; record changes in `CHANGELOG.md`.
+* Tag `vX.Y.Z` to release.

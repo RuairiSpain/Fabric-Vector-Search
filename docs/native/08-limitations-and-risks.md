@@ -2,11 +2,9 @@
 
 ## Not verified yet
 
-* **Rust code not compiled in the authoring environment.** It was written against the NumPy reference and is
-  compiled, linted and parity-tested by CI. Expect the first CI run to surface fixes (most likely lint or API-version nits).
 * **No run on Fabric yet.** OneLake auth through `notebookutils`, delta-rs / DuckDB versions in the runtime,
   `%%configure` sizes and real speed-ups must be confirmed with notebooks 00 and 05.
-* **DeltaRsIO tested by CI only** (local Delta folder), not in the authoring environment.
+* CI compiles the Rust code and checks it against NumPy, and tests the store on local Delta folders.
 
 ## Deletion vectors
 
@@ -30,7 +28,7 @@ delta-rs cannot write to tables that use deletion vectors. Consequences:
 | Tokens | static token per table open | options are re-fetched on every open; very long single writes (> token lifetime) could fail — lower `batch_rows` × buckets or split the build |
 | CPU targets | baseline x86-64 build | runtime-dispatched AVX2 / AVX-512 / VNNI kernels (`multiversion`) are a follow-up |
 
-## Follow-ups (from the plan, not in this drop)
+## Follow-ups
 
 1. Pure-Rust I/O (`delta-rs` + `object_store` crates directly, no Python in the loop) — only if benchmarks show
    Python-side Arrow handling is a bottleneck.

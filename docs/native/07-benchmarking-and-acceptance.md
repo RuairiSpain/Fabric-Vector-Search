@@ -16,7 +16,7 @@ Nothing here has been measured on Fabric yet. This is how to do it so the number
 ## Method
 
 1. Same table, same `IndexConfig`, same nlist, same session size for both sides.
-2. Baseline: root Spark notebooks (`LakehouseStore`, Z-order layout). Candidate: these Python notebooks.
+2. Baseline: Spark notebooks (`SparkLakehouseStore`, Z-order layout). Candidate: these Python notebooks.
 3. Three runs each; report the median. Discard the first run of the day (cold caches / session start) or report it separately.
 4. Sizes: 1 M, 10 M and (if the session allows) 30 M rows at the real dimension.
 5. Record runtime versions (`deltalake`, `duckdb`, `pyarrow`, Python), wheel version, vCores, and `cpu_features`.

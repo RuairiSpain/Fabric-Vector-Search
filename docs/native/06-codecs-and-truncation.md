@@ -1,9 +1,8 @@
 # 06 · Codecs, rescoring and truncation
 
-These settings mirror Azure AI Search vector compression: narrow types, scalar (int8) and binary quantization,
-rescoring with oversampling, and Matryoshka truncation. Centroids are never compressed.
+Narrow types, int8 and binary quantization, rescoring with oversampling, and Matryoshka truncation. Centroids are never compressed.
 
-## Settings (`PerfConfig`)
+## Settings (`DeltaStoreConfig`)
 
 | Setting | Values | Default | Notes |
 |---|---|---|---|

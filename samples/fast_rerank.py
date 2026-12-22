@@ -1,14 +1,14 @@
-"""Dedicated rerankers: measure what each one costs on YOUR hardware, then pick one.
+"""Measure what each reranker costs on your hardware, then pick one.
 
 Runs locally with no services:
-    python samples/sdk_fast_rerank.py
+    python samples/fast_rerank.py
 
 Optional, to add the ONNX cross-encoder (pip install "fabric-search[rerank]"):
     FVS_CE_MODEL=/lakehouse/default/Files/models/minilm-l6/model_int8.onnx \
-    FVS_CE_TOKENIZER=/lakehouse/default/Files/models/minilm-l6/tokenizer.json python samples/sdk_fast_rerank.py
+    FVS_CE_TOKENIZER=/lakehouse/default/Files/models/minilm-l6/tokenizer.json python samples/fast_rerank.py
 
-Optional, to compare with the LLM judge (Azure OpenAI chat deployment, Entra auth):
-    FVS_AOAI=https://<resource>.openai.azure.com FVS_AOAI_CHAT=gpt-4o-mini python samples/sdk_fast_rerank.py
+Optional, to compare with a chat model (Azure OpenAI chat deployment, Entra auth):
+    FVS_AOAI=https://<resource>.openai.azure.com FVS_AOAI_CHAT=gpt-4o-mini python samples/fast_rerank.py
 """
 import os
 import random
@@ -70,21 +70,24 @@ def main():
         print("(set FVS_CE_MODEL and FVS_CE_TOKENIZER to time the ONNX cross-encoder)")
 
     if os.environ.get("FVS_AOAI") and os.environ.get("FVS_AOAI_CHAT"):
-        from fabric_search._query.ai import SemanticReranker, wrap_credential
-        from fabric_search._http import HttpPipeline
+        from fabric_search import SearchClient
         from fabric_search.identity import default_credential
-        from fabric_search.indexes.models import FabricRerankerParameters
-        sr = SemanticReranker(HttpPipeline(), wrap_credential(default_credential()))
-        one = FabricRerankerParameters(resource_url=os.environ["FVS_AOAI"], deployment_name=os.environ["FVS_AOAI_CHAT"])
-        par = FabricRerankerParameters(resource_url=os.environ["FVS_AOAI"], deployment_name=os.environ["FVS_AOAI_CHAT"],
-                                       parallel_requests=5, passage_words=120)
-        bench("LLM judge (50, one call)", lambda: sr.score(QUERY, PASSAGES, one), runs=5)
-        bench("LLM judge (50, 5 parallel calls, trimmed)", lambda: sr.score(QUERY, PASSAGES, par), runs=5)
-        llm = sr.build(FabricRerankerParameters(resource_url=os.environ["FVS_AOAI"],
-                                                deployment_name=os.environ["FVS_AOAI_CHAT"], window=5))
-        stages.append((llm, 5))
+        from fabric_search.indexes import RerankerOptions, SearchableField, SearchIndex, SemanticConfiguration, SimpleField
+
+        def judge(**options):
+            """Search time over 50 passages held in memory: almost all of it is the chat model."""
+            index = SearchIndex(name="bench", fields=[SimpleField(name="id", type="Edm.String", key=True),
+                                                      SearchableField(name="text")],
+                                semantic_configurations=[SemanticConfiguration(content_fields=["text"], reranker=RerankerOptions(
+                                    kind="azureOpenAIChat", endpoint=os.environ["FVS_AOAI"],
+                                    deployment=os.environ["FVS_AOAI_CHAT"], **options))])
+            client = SearchClient.from_documents(index, [{"id": str(i), "text": p} for i, p in enumerate(PASSAGES)],
+                                                 credential=default_credential())
+            return lambda: list(client.search(QUERY, query_type="semantic", top=10))
+        bench("chat model (50, one call)", judge(), runs=5)
+        bench("chat model (50, 5 parallel calls, trimmed)", judge(parallel_requests=5, passage_words=120), runs=5)
     else:
-        print("(set FVS_AOAI and FVS_AOAI_CHAT to time the LLM judge)")
+        print("(set FVS_AOAI and FVS_AOAI_CHAT to time a chat model)")
 
     if len(stages) > 1:
         cascade = CascadeReranker(stages, early_exit_margin=1.0)

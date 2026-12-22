@@ -2,7 +2,7 @@
 
 ## The short version
 
-Use **fabric_vecindex** when you have **more than about 50,000 embeddings** in an
+Use the **vector index** when you have **more than about 50,000 embeddings** in an
 **Eventhouse or a Lakehouse**, you search them by **cosine similarity**, and brute-force
 scoring is too slow or uses too much capacity.
 
@@ -12,9 +12,10 @@ scoring is too slow or uses too much capacity.
 |---|---|---|
 | Fewer than ~50,000 vectors, or a WHERE filter already narrows a query to fewer than ~50,000 rows | **Exact search** (Eventhouse `series_cosine_similarity`, SQL `VECTOR_DISTANCE`, or `mgr.search_exact`) | Exact and fast enough. An index adds upkeep for no gain. Microsoft recommends exact search below 50,000 vectors in the SQL engine, and the same logic applies here. |
 | Transactional app, frequent row updates, selective relational filters, low latency for many concurrent users | **SQL database in Fabric** with `CREATE VECTOR INDEX` (DiskANN) | The engine maintains the index on INSERT/UPDATE/DELETE, applies WHERE filters during the search, and the optimizer chooses between ANN and exact search. |
-| Keyword + vector hybrid search, semantic ranking, document chunking and an app-facing search API | **Azure AI Search** | It is a managed search service. This accelerator is not a search service. |
-| Embeddings already in an **Eventhouse**: streaming or telemetry data, KQL users, more than ~1M vectors, query cost or latency matters | **fabric_vecindex (Eventhouse)** | No ANN index exists there by default. Probing a few clusters cuts the rows scored per query by roughly `nlist / nprobe`. |
-| Embeddings in a **Lakehouse**: batch similarity joins, deduplication, recommendations, RAG over a curated Delta table | **fabric_vecindex (Lakehouse)** | No vector index exists in Delta. Z-ordered cluster files let Spark skip most of the table, and in-memory mode gives millisecond searches inside a notebook. |
+| Keyword + vector hybrid search, reranking, chunking and permissions over data that stays in Fabric | **`SearchClient`** ([guides](search/README.md)) | A Python client that searches an index in your Eventhouse. |
+| The same as a managed service with a REST API, SLA and support | **Azure AI Search** | This package is a library, not a service. |
+| Embeddings already in an **Eventhouse**: streaming or telemetry data, KQL users, more than ~1M vectors, query cost or latency matters | **Vector index in the Eventhouse** | No ANN index exists there by default. Probing a few clusters cuts the rows scored per query by roughly `nlist / nprobe`. |
+| Embeddings in a **Lakehouse**: batch similarity joins, deduplication, recommendations, RAG over a curated Delta table | **Vector index in the Lakehouse** | No vector index exists in Delta. Z-ordered cluster files let Spark skip most of the table, and in-memory mode gives millisecond searches inside a notebook. |
 | Hundreds of millions of vectors that must be served at millisecond latency to an external app | A dedicated vector service (Azure AI Search, Cosmos DB / PostgreSQL with DiskANN, and similar) | Notebook and KQL query start-up overhead dominates at that latency target. |
 
 ## What makes this different from a plain IVF index

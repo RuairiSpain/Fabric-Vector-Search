@@ -50,7 +50,7 @@ Use a Fabric **Data pipeline** with notebook activities to chain 04 then 05 and 
 
 ### Eventhouse layout: key-based pruning pending
 `EventhouseStore(partition_by_cluster=True)` still creates new index versions with a string
-`cluster_key` and a hash partitioning policy. Core and preview search use numeric `cluster_id`
+`cluster_key` and a hash partitioning policy. Search uses numeric `cluster_id`
 for candidate discovery and after selecting the latest eligible revision. Column presence or
 partition policy alone does not verify that the key equals `tostring(cluster_id)` for every
 eligible row in the active generation, including newly written rows. If this invariant can be
@@ -84,17 +84,14 @@ marked replacements remain. Failed or unconfirmed deletes stop the pass; another
 Each Lakehouse search runs a Delta version check on the source (`DESCRIBE HISTORY`) and one
 scoring job over the probed lists and the unindexed tail together. The change feed read for the
 tail is cached in Spark memory until replaced by a new change window or until the watermark catches up.
-`LakehouseStore(source_version_cache_seconds=30)` skips the version check for that long, at the
+`SparkLakehouseStore(source_version_cache_seconds=30)` skips the version check for that long, at the
 cost of rows committed in that window not being searchable until the next check. For low-latency
-use, load the index in memory (`load_in_memory()`) or use the Spark-free store in
-`experiments/performance`.
+use, load the index in memory (`load_in_memory()`) or use `DeltaLakehouseStore`.
 
 ## One job at a time (lease)
 * `full_index`, `incremental_index` and `maintain` take a lease first: a row in `<src>_VecLock`
-  (Eventhouse), `<src>_veclock` (Lakehouse, written with a Delta MERGE), or `<src>_veclock`
-  written by the Spark-free store in `experiments/performance` (append a claim, read back,
-  earliest live claim wins). If another job holds
-  it, the call raises `IndexBusyError` without proceeding; notebook 02 prints "skipped" and the
+  (Eventhouse) or `<src>_veclock` (Lakehouse, written with a Delta MERGE).
+  `DeltaLakehouseStore` uses the `writer_coordinator` you give it instead. If another job holds it, the call raises `IndexBusyError` without proceeding; notebook 02 prints "skipped" and the
   next scheduled run picks up the rows.
 * The lease expires `VectorIndexManager(lock_ttl_minutes=240)` after its last renewal. A running job
   renews it in the background every quarter of that time, so builds may run longer than the TTL. A

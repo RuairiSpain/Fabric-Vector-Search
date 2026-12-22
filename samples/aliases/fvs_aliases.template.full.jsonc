@@ -10,7 +10,8 @@
 //
 // File rules: JSON with // and /* */ comments and trailing commas. ${VAR} = environment variable,
 // ${VAR:-text} = environment variable or "text". Unknown settings are rejected with "did you mean".
-// "Locked" options shape the stored index: changing them later needs st.build(rebuild=True).
+// "Rebuild" options shape the stored documents: after changing one, run create_index_from_alias(...,
+// allow_index_downtime=True) and build_index(), or build an index with another index_suffix.
 // =====================================================================================================
 {
   // _defaults: optional. Any alias setting below can go here and is shared by every alias.
@@ -24,8 +25,8 @@
   "MyTable": {
 
     // ===================================== alias settings ============================================
-    // Free-text note for people; shown by SearchTable.aliases(). Any string. (none)
-    "description": "<what this search table is for>",
+    // Free-text note for people; not used by the code. Any string. (none)
+    "description": "<what this index is for>",
 
     // Prefix of this alias's own environment variables. Any FVS_... prefix ending in "_", or null to
     // derive it from the alias name: MyTable -> FVS_MY_TABLE_ (FVS_MY_TABLE_TEXT, ..._INDEX_SUFFIX ...).
@@ -35,11 +36,11 @@
     // Source table. Lakehouse: Delta table name. Eventhouse: KQL table name. Required.
     "table": "<source_table>",
 
-    // Unique row id column. Any column with unique values. Required for build(); optional for a
-    // search-only alias (then read from the saved definition).
+    // Unique row id column. Any column with unique values. Needed to create the index;
+    // an alias for searching can leave it out.
     "key": "<id_column>",
 
-    // Text column to embed and search. Any string column. Required for build().
+    // Text column to embed and search. Any string column. Needed to create the index.
     "text": "<text_column>",
 
     // Title column: searched, returned, and read first by the reranker. A string column or null. (null)
@@ -56,27 +57,23 @@
     "searchable": [],
 
     // Where the index lives: Eventhouse query URI. https://<id>.<region>.kusto.fabric.microsoft.com.
-    // Locked. (env FVS_EVENTHOUSE)
+    // Rebuild. (env FVS_EVENTHOUSE)
     "eventhouse": "${FVS_EVENTHOUSE:-https://<eventhouse-id>.<region>.kusto.fabric.microsoft.com}",
 
-    // KQL database in that Eventhouse. Any existing database name. Locked. (env FVS_DATABASE)
+    // KQL database in that Eventhouse. Any existing database name. Rebuild. (env FVS_DATABASE)
     "database": "${FVS_DATABASE:-VectorsDB}",
 
     // ===================================== options ===================================================
     "options": {
 
       "source": {
-        // Kind of source table. "lakehouse" | "eventhouse". Locked. ("lakehouse")
+        // Kind of source table. "lakehouse" | "eventhouse". Rebuild. ("lakehouse")
         "type": "lakehouse",
-        // Lakehouse workspace. Workspace id (GUID) or name; null = the notebook's workspace. Locked. (null)
+        // Lakehouse workspace. Workspace id (GUID) or name; null = the notebook's workspace. Rebuild. (null)
         "workspace": null,
-        // Lakehouse. Lakehouse id (GUID) or name; null = the notebook's default lakehouse. Locked. (null)
+        // Lakehouse. Lakehouse id (GUID) or name; null = the notebook's default lakehouse. Rebuild. (null)
         "lakehouse": null,
-        // Column that increases whenever a row changes (modified time, version, ingestion time).
-        // With it, refresh() reads only newer rows; without it, every refresh() reads the whole table.
-        // A datetime or number column, or null. (null)
-        "change_column": null,
-        // Soft-delete flag column: rows whose value equals delete_marker are removed from the index.
+        // Soft-delete flag column: rows whose value equals delete_marker are left out of the index.
         // A column name or null. (null)
         "delete_column": null,
         // The value of delete_column that means "deleted". Any string, compared as text. ("true")
@@ -87,33 +84,32 @@
       },
 
       "target": {
-        // Same as "eventhouse" above (either place works). Locked. (null)
+        // Same as "eventhouse" above (either place works). Rebuild. (null)
         "eventhouse": null,
-        // Same as "database" above. Locked. (null)
+        // Same as "database" above. Rebuild. (null)
         "database": null,
         // Custom index name. Lowercase letters, digits and _, 2-127 characters, starting with a letter or
-        // digit; null = "<table>_search". Locked. (null)
+        // digit; null = "<table>_search". Rebuild. (null)
         "index_name": null,
         // Second (third ...) index on the SAME source table, e.g. on another text column. Letters,
-        // digits and _; "summary" -> "<table>_summary_search". null = the table's primary index. A
-        // build() that would reuse another index's name is refused with this hint. Locked.
+        // digits and _; "summary" -> "<table>_summary_search". null = the table's primary index. Rebuild.
         // (null; env FVS_INDEX_SUFFIX or FVS_<ALIAS>_INDEX_SUFFIX)
         "index_suffix": null
       },
 
       "embedding": {
         // Azure OpenAI or Foundry endpoint, https://<resource>.openai.azure.com. Entra ID sign-in, no keys.
-        // Locked. (env FVS_AOAI_ENDPOINT)
+        // Rebuild. (env FVS_AOAI_ENDPOINT)
         "endpoint": "${FVS_AOAI_ENDPOINT:-https://<resource>.openai.azure.com}",
         // Embedding deployment name, e.g. "text-embedding-3-small", "text-embedding-3-large",
-        // "text-embedding-ada-002". Locked. ("text-embedding-3-small")
+        // "text-embedding-ada-002". Rebuild. ("text-embedding-3-small")
         "deployment": "text-embedding-3-small",
-        // Model name, when it differs from the deployment name. Queries must use the same model. Locked.
+        // Model name, when it differs from the deployment name. Queries must use the same model. Rebuild.
         // (null = same as deployment)
         "model": null,
         // Vector size. Integer > 0. Model maximum: 3-small 1536, 3-large 3072, ada-002 1536 (fixed).
         // text-embedding-3 can be shortened (e.g. 256, 512, 1024) for less storage and faster search at
-        // some loss of accuracy. Locked. (1536)
+        // some loss of accuracy. Rebuild. (1536)
         "dimensions": 1536,
         // Reuse stored vectors for chunks whose text and model settings are unchanged, so rebuilds only
         // embed what changed. true | false. (true)
@@ -122,19 +118,19 @@
 
       "chunking": {
         // Split long text into chunks, one vector each; hits carry the parent key. true | false.
-        // Use false only when every row is short (under ~2,000 characters). Locked. (true)
+        // Use false only when every row is short (under ~2,000 characters). Rebuild. (true)
         "enabled": true,
         // Chunk size in characters. Integer > overlap; typical 500-8000 (~125-2000 tokens). Smaller =
-        // more precise hits, more vectors. Locked. (2000)
+        // more precise hits, more vectors. Rebuild. (2000)
         "max_chars": 2000,
         // Characters shared by neighbouring chunks so sentences are not cut off. Integer >= 0 and
-        // < max_chars; typical 5-20% of max_chars. Locked. (200)
+        // < max_chars; typical 5-20% of max_chars. Rebuild. (200)
         "overlap": 200
       },
 
       "vector": {
         // Similarity function. "cosine" (vectors L2-normalised: use for semantic similarity) |
-        // "euclidean" | "dotProduct". Locked. ("cosine")
+        // "euclidean" | "dotProduct". Rebuild. ("cosine")
         "metric": "cosine",
         // e-means training effort (like HNSW efConstruction). "fast" | "balanced" | "accurate":
         // more effort = better clusters, longer training. ("balanced")
@@ -158,7 +154,7 @@
         "select": null,
         // Chunked tables: one hit per source row (its best chunk). false = every matching chunk.
         // true | false. (true)
-        "collapse": true
+        "group_chunks": true
       },
 
       "reranker": {
@@ -181,30 +177,6 @@
         "url": null
       },
 
-      "index": {
-        // Train the e-means vector index. "auto" (when Spark is available) | "always" (error without
-        // Spark) | "never" (exact scan only). ("auto")
-        "train": "auto",
-        // Automatic re-index. "auto" (retrains) | "recommend" (reports only, an admin decides) |
-        // "off". ("auto")
-        "policy": "auto",
-        // Retrain when cluster fit (mean squared distance) has worsened by this ratio since training.
-        // Number > 1.0; typical 1.05-2.0, lower = retrain sooner. (1.20)
-        "mse_ratio_max": 1.20,
-        // Retrain when this fraction of vectors arrived after the last training. 0.0-1.0; typical
-        // 0.2-0.7. (0.50)
-        "new_rows_fraction_max": 0.50,
-        // Retrain when sampled recall@10 falls below this. 0.0-1.0; typical 0.85-0.98. (0.90)
-        "recall_min": 0.90,
-        // Retrain when the largest cluster is this many times the mean size. Number > 1.0; typical
-        // 2-5. (3.0)
-        "imbalance_max": 3.0,
-        // Retrain at least this often, in days. Integer >= 1. (30)
-        "max_index_age_days": 30,
-        // Cool-down between automatic retrains, in hours. Number >= 0. (12)
-        "min_hours_between_reindex": 12
-      },
-
       "auth": {
         // How to sign in. "auto" (notebook identity in Fabric, else DefaultAzureCredential) | "notebook" |
         // "managed_identity" | "service_principal" | "default". Never saved with the index. ("auto")
@@ -220,7 +192,7 @@
         "certificate_path": null
       },
 
-      // Per-column type overrides when the type read from the table is not what you want. Locked.
+      // Per-column type overrides when the type read from the table is not what you want. Rebuild.
       // Column name -> "Edm.String" | "Edm.Int32" | "Edm.Int64" | "Edm.Double" | "Edm.Boolean" |
       // "Edm.DateTimeOffset" | "Collection(Edm.String)". ({})
       "types": {}

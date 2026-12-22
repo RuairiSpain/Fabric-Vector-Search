@@ -1,4 +1,13 @@
 # Changelog
+## 1.0.0b1 (unreleased)
+One package, `fabric-search`, replaces `fabric-vecindex`, `fabric-vecsearch-preview` and `fvx-perf`. The API changed and there are no compatibility imports; see [Migration](docs/search/13-migration.md). Existing indexes keep working without a rebuild.
+- **API.** `SearchClient`, `SearchIndexClient` and `KnowledgeBaseClient`, with async versions in `fabric_search.aio` and index training in `fabric_search.indexing`. Smaller models: one `VectorQuery`, `VectorSearchProfile`, `SemanticConfiguration` and `ScoringFunction`. `odata()` inserts values into filters.
+- **Ingestion.** `build_index` replaces indexers and skillsets. It fills a new table and swaps it in at once, embeds only changed text, and runs Python functions marked with `@skill`.
+- **Identity.** `user_id=` filters by a user's permissions with the application's identity; `user_token=` and `user_assertion=` run the query as the user. A user argument without a value is an error and never searches as the application.
+- **Row-level security (breaking).** Users can no longer read the vector index tables, whose rows carried no permissions; their queries compare the rows they may read. Groups and sensitivity labels are enforced by the Eventhouse too. Run `enable_row_level_security` again after the upgrade.
+- **Samples and guides** for a Foundry hosted agent and for a private network.
+- **Fixes.** `OnBehalfOf(client_certificate_path=)` passed the path to azure-identity instead of the certificate. `relevance_report` measures keyword search also on indexes whose default is hybrid.
+- **Removed.** Connections to Azure AI Search, the HTTP server and its MCP endpoint, Shaper, Merge and Conditional skills, and the preview switch.
 ## Unreleased
 ### Review fixes: Lakehouse overwrite, Eventhouse clean-up, CI
 - **Lakehouse source overwrite.** In `cdf` mode, overwriting the source with the same ids no longer makes `search`, `incremental_index` and `maintain` fail: a delete plus one insert in one commit is an update. An id with several new rows in one commit is left out and reported instead of blocking every search (Spark and Spark-free stores).

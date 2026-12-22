@@ -1,4 +1,4 @@
-"""Measure real search latency through the SDK on your Eventhouse (or endpoint).
+"""Measure real search latency through the SDK on your Eventhouse.
 
     python tools/latency_bench.py --endpoint https://<eventhouse>.kusto.fabric.microsoft.com \
         --trusted-kusto-host <approved-eventhouse>.kusto.fabric.microsoft.com \
@@ -41,7 +41,7 @@ def main():
     from azure.identity import DefaultAzureCredential
     from fabric_search import SearchClient
     from fabric_search.identity import trust_kusto_hosts
-    from fabric_search.models import VectorizableTextQuery, VectorizedQuery
+    from fabric_search.models import VectorQuery
 
     trust_kusto_hosts(*a.trusted_kusto_host)
     rnd = random.Random(0)
@@ -49,12 +49,8 @@ def main():
         client = SearchClient(a.endpoint, a.index, DefaultAzureCredential(), database=a.database, page_size=page)
         first, nxt, server = [], [], []
         for i in range(a.iterations + 3):
-            if a.text:
-                vq = VectorizableTextQuery(text=a.text, k_nearest_neighbors=page * 2, fields=a.vector_field,
-                                           fabric_effort=a.effort)
-            else:
-                v = [rnd.gauss(0, 1) for _ in range(a.dims)]
-                vq = VectorizedQuery(vector=v, k_nearest_neighbors=page * 2, fields=a.vector_field, fabric_effort=a.effort)
+            source = {"text": a.text} if a.text else {"vector": [rnd.gauss(0, 1) for _ in range(a.dims)]}
+            vq = VectorQuery(k_nearest_neighbors=page * 2, fields=a.vector_field, effort=a.effort, **source)
             t = time.perf_counter()
             paged = client.search(None, vector_queries=[vq], top=page * 2, filter=a.filter, debug=True)
             pages = paged.by_page()

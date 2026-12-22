@@ -1,8 +1,8 @@
 """Generates the Fabric *Python* notebooks in ../notebooks (nbformat 4 JSON, importable into Fabric).
 
-They do the same jobs as the root notebooks (01-05) but run in a Python notebook (no Spark) with
-DeltaLakehouseStore (delta-rs + DuckDB + Rust kernels). 00 is new: install + environment check.
-Re-run after editing:  python tools/build_notebooks.py
+They do the same jobs as the Spark notebooks but run in a Python notebook (no Spark) with
+DeltaLakehouseStore (delta-rs, DuckDB and the Rust kernels). 00 installs and checks the environment.
+Re-run after editing:  python tools/build_python_notebooks.py
 """
 import json
 import os
@@ -52,7 +52,7 @@ per session (a few seconds). deltalake, duckdb, polars and pyarrow are already i
 INSTALL_CODE = code("""
 import glob
 WHEEL_DIR = "/lakehouse/default/Files/wheels"          # attach a default lakehouse to this notebook
-wheels = sorted(glob.glob(f"{WHEEL_DIR}/fabric_vecindex-*.whl")) + sorted(glob.glob(f"{WHEEL_DIR}/fvx_perf-*.whl"))
+wheels = sorted(glob.glob(f"{WHEEL_DIR}/fabric_search-*.whl")) + sorted(glob.glob(f"{WHEEL_DIR}/fabric_search_native-*.whl"))
 assert wheels, f"no wheels in {WHEEL_DIR}"
 %pip install --quiet --no-deps {" ".join(wheels)}
 """)
@@ -66,22 +66,22 @@ SOURCE_TABLE = "docs"                    # existing Delta table with your embedd
 ID_COLUMN = "id"
 VECTOR_COLUMN = "embedding"              # array<float> or array<double>
 METRIC = "cosine"                        # "cosine" for semantic similarity (vectors are L2-normalised)
-BUILD_EFFORT = "balanced"                # fast | balanced | accurate   (like AI Search efConstruction)
-SEARCH_EFFORT = "balanced"               # fast | balanced | accurate   (like AI Search efSearch)
+BUILD_EFFORT = "balanced"                # fast | balanced | accurate
+SEARCH_EFFORT = "balanced"               # fast | balanced | accurate
 WARM_START = True
 CHANGE_MODE = "cdf"                      # cdf | column | antijoin
 CHANGE_COLUMN = None                     # e.g. "modified_at" when CHANGE_MODE = "column"
-# Required for writes: set to your deployment's exclusion context factory (see doc 05).
+# Required for writes: set to your deployment's exclusion context factory (see docs/native/05).
 WRITER_COORDINATOR = None                # None: read-only; do not use a no-op or TTL-only lease
 
-# Storage / compression (docs/06-codecs-and-truncation.md)
+# Storage / compression (docs/native/06-codecs-and-truncation.md)
 VECTOR_CODEC = "bfloat16"                # float32 | bfloat16 | float16 | int8 | binary
 KEEP_ORIGINAL = None                     # None = codec default (int8/binary keep a bfloat16 copy for rescoring)
 OVERSAMPLING = None                      # None = codec default (int8: 4, binary: 10)
 TRUNCATE_DIMENSION = None                # MRL models only (e.g. text-embedding-3-*): 256 / 512 / 1024
 THREADS = None                           # None = all vCores
 
-# Re-index policy (admin thresholds) - root docs/05-reindex-policy-and-thresholds.md
+# Re-index policy (admin thresholds) - docs/05-reindex-policy-and-thresholds.md
 POLICY_MODE = "auto"
 MSE_RATIO_MAX = 1.20
 NEW_ROWS_FRACTION_MAX = 0.50
@@ -92,17 +92,14 @@ MIN_HOURS_BETWEEN_REINDEX = 12
 ''', tags=["parameters"])
 
 SETUP = code('''
-import fabric_search._native as native
-from fabric_search._native import DeltaLakehouseStore, PerfConfig, tables_uri
-from fabric_search._indexing import IndexConfig, ReindexPolicy
-from fabric_search._indexing.manager import VectorIndexManager
+from fabric_search.indexing import (DeltaLakehouseStore, DeltaStoreConfig, IndexConfig, ReindexPolicy,
+                                    VectorIndexManager, backend_info, tables_uri)
 
-print(native.backend_info())                       # backend 'rust' expected; 'numpy' = wheel without native module
-native.accelerate()                                # Rust kernels inside training / tuning / health checks
-perf = PerfConfig(vector_codec=VECTOR_CODEC, keep_original=KEEP_ORIGINAL, oversampling=OVERSAMPLING,
-                  truncate_dimension=TRUNCATE_DIMENSION, threads=THREADS)
+print(backend_info())                              # backend 'rust' expected; 'numpy' = fabric-search-native not installed
+storage = DeltaStoreConfig(vector_codec=VECTOR_CODEC, keep_original=KEEP_ORIGINAL, oversampling=OVERSAMPLING,
+                           truncate_dimension=TRUNCATE_DIMENSION, threads=THREADS)
 store = DeltaLakehouseStore(tables_uri(WORKSPACE_ID, LAKEHOUSE_ID, SCHEMA), SOURCE_TABLE, ID_COLUMN, VECTOR_COLUMN,
-                           metric=METRIC, change_mode=CHANGE_MODE, change_column=CHANGE_COLUMN, perf=perf,
+                           metric=METRIC, change_mode=CHANGE_MODE, change_column=CHANGE_COLUMN, config=storage,
                            writer_coordinator=WRITER_COORDINATOR)
 cfg = IndexConfig(metric=METRIC, build_effort=BUILD_EFFORT, search_effort=SEARCH_EFFORT, warm_start=WARM_START)
 policy = ReindexPolicy(mode=POLICY_MODE, mse_ratio_max=MSE_RATIO_MAX, new_rows_fraction_max=NEW_ROWS_FRACTION_MAX,
@@ -133,7 +130,7 @@ for w in rep.get("warnings", []):
 assert rep["ok"], "fix the source table before building"
 """),
     code("""
-from fabric_search._native.bench import kernel_benchmark
+from fabric_search.indexing import kernel_benchmark
 display(kernel_benchmark(n=100_000, d=rep["dimension"] or 384, nlist=512, repeats=2))
 """),
     md("""
@@ -147,7 +144,7 @@ ALTER TABLE docs SET TBLPROPERTIES (delta.enableChangeDataFeed = true)
 books["01_full_index.ipynb"] = nb([
     md("""
 # 01 · Full index (Python notebook, delta-rs + Rust)
-Same job as the root `01_full_index` notebook without a Spark session:
+Same job as the Spark notebook `01_full_index`, without a Spark session:
 1. Freeze a watermark (source Delta version for CDF).
 2. Sample with DuckDB, **L2-normalise for cosine**, (optionally truncate), train e-means centroids (warm start when possible).
 3. Stream the source in Arrow batches: assign (Rust, fused), encode with `VECTOR_CODEC`, route rows into cluster ranges.
@@ -241,7 +238,7 @@ display(pd.DataFrame([result["health"]]).T.rename(columns={0: "value"}))
 books["05_validation.ipynb"] = nb([
     md("""
 # 05 · Validation
-**A - algorithm checks** (synthetic, runs anywhere) - same as the root notebook.
+**A - algorithm checks** (synthetic, runs anywhere) - same as the Spark notebook.
 **B - live checks** against the deployed index: unit length, coverage, live recall@10 vs exact, latency, self-retrieval, policy dry run.
 **C - codec / truncation check on YOUR embeddings**: recall@10 and bytes per vector for each codec, with and without rescoring.
 Pick the smallest codec whose recall meets your target before changing `VECTOR_CODEC`.
@@ -249,23 +246,21 @@ Pick the smallest codec whose recall meets your target before changing `VECTOR_C
 """), *HEAD,
     md("## A · Algorithm checks"),
     code("""
-import fabric_search._native as native; native.accelerate()
-from fabric_search._indexing.validation import synthetic_embeddings, offline_benchmark, drift_simulation, live_validation, as_table
-from fabric_search._indexing import IndexConfig
-raw = synthetic_embeddings(n=50_000, d=64, topics=200)
-bench = offline_benchmark(raw, IndexConfig(metric=METRIC, build_effort=BUILD_EFFORT, search_effort=SEARCH_EFFORT), baselines=("numpy_lloyd",))
-display(as_table(bench["checks"]))
-display(as_table(drift_simulation(raw, synthetic_embeddings(n=6_000, d=64, topics=40, seed=99))))
+from fabric_search.indexing import IndexConfig, validation
+raw = validation.synthetic_embeddings(n=50_000, d=64, topics=200)
+bench = validation.offline_benchmark(raw, IndexConfig(metric=METRIC, build_effort=BUILD_EFFORT, search_effort=SEARCH_EFFORT), baselines=("numpy_lloyd",))
+display(validation.as_table(bench["checks"]))
+display(validation.as_table(validation.drift_simulation(raw, validation.synthetic_embeddings(n=6_000, d=64, topics=40, seed=99))))
 """),
     md("## B · Live checks"), SETUP,
     code("""
-checks = live_validation(mgr, n_queries=50, k=10)
-report = as_table(checks)
+checks = validation.live_validation(mgr, n_queries=50, k=10)
+report = validation.as_table(checks)
 display(report)
 """),
     md("## C · Codecs and truncation on your data"),
     code("""
-from fabric_search._native.bench import codec_benchmark
+from fabric_search.indexing import codec_benchmark
 _, sample = store.sample_source(30_000)
 truncs = [None] + [t for t in (256, 512, 1024) if t < sample.shape[1]]      # only meaningful for MRL models
 codec_report = codec_benchmark(sample, n_queries=200, k=10, truncations=truncs)
@@ -273,7 +268,7 @@ display(codec_report)
 """),
     md("## D · Rust vs NumPy on this machine"),
     code("""
-from fabric_search._native.bench import kernel_benchmark
+from fabric_search.indexing import kernel_benchmark
 display(kernel_benchmark(n=200_000, d=sample.shape[1], nlist=1024, repeats=2))
 """),
     code("""

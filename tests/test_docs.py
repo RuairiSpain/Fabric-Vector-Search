@@ -1,0 +1,98 @@
+"""The guides: code compiles, imports and links work, and every feature of the matrix names a test that exists."""
+import ast
+import glob
+import importlib
+import json
+import os
+import re
+import textwrap
+import unittest
+
+ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+GUIDES = sorted(glob.glob(os.path.join(ROOT, "docs", "search", "*.md")))
+PAGES = GUIDES + sorted(glob.glob(os.path.join(ROOT, "docs", "*.md"))) + \
+    sorted(glob.glob(os.path.join(ROOT, "docs", "native", "*.md"))) + \
+    [os.path.join(ROOT, "native", "README.md"), os.path.join(ROOT, "README.md")] + \
+    sorted(glob.glob(os.path.join(ROOT, "samples", "**", "*.md"), recursive=True))
+OLD_NAMES = re.compile(r"fabric_vecsearch|fabric_vecindex|fvx_perf|experiments/|SearchTable|SearchIndexerClient|"
+                       r"FABRIC_VECSEARCH|query_source_authorization|HnswAlgorithm")
+
+
+def read(path):
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def imports(tree):
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "fabric_search":
+            for a in node.names:
+                yield node.module, a.name
+
+
+def check_code(test, text, where):
+    tree = ast.parse(text, where)
+    for module, name in imports(tree):
+        test.assertTrue(hasattr(importlib.import_module(module), name), f"{where}: {module}.{name}")
+
+
+class TestDocs(unittest.TestCase):
+    def test_python_blocks(self):
+        for path in PAGES:
+            for i, block in enumerate(re.findall(r"^ *```python\n(.*?)^ *```", read(path), re.S | re.M)):
+                with self.subTest(os.path.relpath(path, ROOT), block=i):
+                    check_code(self, textwrap.dedent(block), f"{os.path.basename(path)}#{i}")
+
+    def test_samples_and_tools_compile_and_import_what_exists(self):
+        files = glob.glob(os.path.join(ROOT, "samples", "**", "*.py"), recursive=True) + \
+            glob.glob(os.path.join(ROOT, "tools", "*.py")) + glob.glob(os.path.join(ROOT, "benchmarks", "*.py"))
+        self.assertGreater(len(files), 8)
+        for path in files:
+            with self.subTest(os.path.relpath(path, ROOT)):
+                check_code(self, read(path), path)
+                self.assertIsNone(OLD_NAMES.search(read(path)))
+
+    def test_notebooks(self):
+        for path in glob.glob(os.path.join(ROOT, "notebooks", "**", "*.ipynb"), recursive=True):
+            book = json.loads(read(path))
+            cells = ["".join(c["source"]) for c in book["cells"] if c["cell_type"] == "code"]
+            text = "\n".join(line for cell in cells for line in cell.splitlines() if not line.startswith("%"))
+            with self.subTest(os.path.relpath(path, ROOT)):
+                check_code(self, text, path)
+                self.assertIsNone(OLD_NAMES.search(read(path)))
+
+    def test_links(self):
+        for path in PAGES:
+            for target in re.findall(r"\]\(([^)\s]+)\)", read(path)):
+                if re.match(r"https?:", target):
+                    continue
+                name, _, anchor = target.partition("#")
+                file = os.path.normpath(os.path.join(os.path.dirname(path), name)) if name else path
+                with self.subTest(os.path.relpath(path, ROOT), link=target):
+                    self.assertTrue(os.path.exists(file))
+                    if anchor:
+                        titles = re.findall(r"^#+ (.*)$", read(file), re.M)
+                        self.assertIn(anchor, [re.sub(r"[^\w\- ]", "", t.lower()).replace(" ", "-") for t in titles])
+
+    def test_old_names_are_only_in_the_migration_guide(self):
+        for path in PAGES:
+            if not path.endswith("13-migration.md"):
+                with self.subTest(os.path.relpath(path, ROOT)):
+                    self.assertIsNone(OLD_NAMES.search(read(path)))
+
+    def test_every_feature_has_a_test(self):
+        defined = set()
+        for path in glob.glob(os.path.join(ROOT, "tests*", "*.py")):
+            defined |= set(re.findall(r"def (test_\w+)", read(path)))
+        text = read(os.path.join(ROOT, "docs", "search", "12-feature-matrix.md")).split("## Not available")[0]
+        rows = [r for r in text.splitlines() if r.startswith("| ") and not r.startswith("| Feature")]
+        self.assertGreater(len(rows), 45)
+        for row in rows:
+            named = re.findall(r"`(test_\w+)`", row)
+            with self.subTest(row.split("|")[1].strip()):
+                self.assertTrue(named)
+                self.assertEqual([n for n in named if n not in defined], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

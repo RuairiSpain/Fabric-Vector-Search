@@ -38,7 +38,7 @@ jobs:
       - run: python -m pytest -q tests
       - name: Offline samples run end to end
         run: |
-          for f in sdk_tier2_relevance sdk_fast_rerank simple_search_table sdk_agentic_retrieval sdk_permission_trimming; do
+          for f in relevance fast_rerank knowledge_base permission_trimming; do
             echo "== $f"; python "samples/$f.py" || exit 1
           done
 

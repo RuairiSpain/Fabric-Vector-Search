@@ -1,5 +1,10 @@
 # Implementation plan: e-means vector indexing for Fabric (drop-in, path to GA)
 
+> **Update for 1.0.0b1.** This plan covers the vector index only and was written first. Hybrid keyword search, filters,
+> compressed vectors and permission trimming, listed below as out of scope or for v2, are now in the package: see the
+> [feature matrix](search/12-feature-matrix.md). Phase 1, tests on live Fabric items, is still open and comes before a
+> stable release.
+
 ## 1. Goal
 Give Fabric customers who keep embeddings in an **Eventhouse** or a **Lakehouse** a drop-in,
 self-maintaining approximate vector index for **cosine semantic similarity search**. It should be
@@ -48,7 +53,7 @@ data to another service.
 * Offline validation on synthetic data: recall 0.997 @10 scanning about 0.5% of rows; drift trigger verified.
 * **Not yet verified:** execution against live Fabric Eventhouse and Lakehouse. That is Phase 1.
 
-### Phase 1: Private preview hardening (about 4 weeks)
+### Phase 1: Hardening on live Fabric (about 4 weeks)
 | Workstream | Tasks | Exit criteria |
 |---|---|---|
 | Live integration | Run 01-05 on Fabric runtime 1.3+ against (a) the Eventhouse Wikipedia tutorial table and (b) a 1M+ row Lakehouse table. Fix connector type mappings (dynamic as JSON text, array<float>), datetime literals, permissions. | All notebooks green on both stores; validation PASS |
@@ -56,7 +61,7 @@ data to another service.
 | Correctness | Property tests (normalisation, versions, watermark ranges, delete propagation); chaos tests (kill a build mid-way, concurrent partial index and rebuild) | No lost or duplicated rows; rollback works |
 | Ingest mode | Measure update-policy cost vs nlist and batch size; document limits | A sizing table in docs/03 |
 
-### Phase 2: Public preview (about 6 weeks)
+### Phase 2: Public beta (about 6 weeks)
 | Workstream | Tasks |
 |---|---|
 | Packaging | Publish the wheel (PyPI + GitHub releases); Fabric Environment YAML; a Data pipeline template (02 + 04 + 05); `fabric-cicd` / Git-integration friendly layout |
