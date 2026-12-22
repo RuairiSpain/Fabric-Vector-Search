@@ -15,8 +15,9 @@ State on 22 December 2026, at version 1.0.0b1. Delete finished items, and the fi
 
 Use a separate test workspace. In this order:
 
-1. **Build.** `create_index_from_table` and `build_index` on a small Lakehouse table; then change and delete some rows
-   and build again. Check the counts, that only changed text is embedded, and that searches work during the swap.
+1. **Build.** Run [`samples/live_fabric_step1.py`](samples/live_fabric_step1.py) in a Fabric notebook. It uses
+   `create_index_from_table` and `build_index` on a small Lakehouse table, then changes and deletes rows and builds
+   again. Check the counts, that only changed text is embedded, and that searches work during the swap.
 2. **Search.** Keyword, vector, hybrid, filters, facets and paging. Compare approximate with exact search using
    `filtered_recall`.
 3. **Agent mode.** Two users with different permissions, `user_id=`, and groups from Microsoft Graph.
