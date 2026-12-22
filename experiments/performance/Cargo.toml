@@ -13,8 +13,8 @@ repository = "https://github.com/<org>/fabric-emeans-vector-index"
 rayon = "1.10"
 matrixmultiply = "0.3"
 half = "2.4"
-pyo3 = { version = "0.22", features = ["abi3-py310"] }
-numpy = "0.22"
+pyo3 = { version = "0.30", features = ["abi3-py310"] }
+numpy = "0.30"
 
 # Release builds: one codegen unit + fat LTO lets the compiler inline the hot loops across crates.
 [profile.release]
