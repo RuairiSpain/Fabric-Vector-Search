@@ -41,6 +41,8 @@ def _parse_ts(s: Optional[str]) -> Optional[datetime]:
 
 
 class VectorIndexManager:
+    """Trains, extends, checks and publishes the vector index of one store."""
+
     def __init__(self, store, config: Optional[IndexConfig] = None, policy: Optional[ReindexPolicy] = None,
                  train_sample_max_bytes: int = 2 * 1024 ** 3, keep_versions: int = 2, verbose: bool = True,
                  lock_ttl_minutes: int = 240, reconcile_deletes: bool = True):

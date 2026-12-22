@@ -28,6 +28,7 @@ def _time(fn, repeats=3):
 
 
 def kernel_benchmark(n: int = 100_000, d: int = 384, nlist: int = 512, repeats: int = 3, seed: int = 0):
+    """Times each kernel in NumPy and Rust, and reports the largest difference of the results."""
     import pandas as pd
     rng = np.random.default_rng(seed)
     x = ref.l2_normalize(rng.standard_normal((n, d)).astype(np.float32))

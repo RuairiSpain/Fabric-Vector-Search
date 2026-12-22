@@ -12,7 +12,7 @@
 * Data-key rotation: each data key has an id. Values written since 0.9 carry it
   ("fvsenc:v2:<key id>:..."); older values ("fvsenc:v1:...") belong to key "k0". The registry
   keeps every key ID (kind dataKeyVersion, rewrap appends a new envelope for that ID) and the active key
-  (kind dataKey). SearchIndexClient.fabric_rotate_data_key(reencrypt=False) adds a key for
+  (kind dataKey). SearchIndexClient.rotate_data_key(reencrypt=False) adds a key for
   future writes; it does not re-encrypt stored values or retire their keys.
 Needs the `cryptography` package (pip extra: crypto).
 """
@@ -64,7 +64,7 @@ class KeyVaultKeyWrapper:
 
     def __init__(self, http, credential, key):
         self.http, self.cred = http, credential
-        self._origin = vault_origin(key.vault_uri)
+        self._origin = vault_origin(key.vault_url)
         self._name, self._version = key.key_name, key.key_version
         if not _KEY_NAME.fullmatch(self._name) or self._version and not _KEY_NAME.fullmatch(self._version):
             raise ValueError("invalid Key Vault key name or version")

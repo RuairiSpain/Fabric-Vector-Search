@@ -1,38 +1,22 @@
-"""Vector, keyword and hybrid search on Microsoft Fabric.
+"""Search for Microsoft Fabric: vector, keyword and hybrid search over an Eventhouse.
 
-    from azure.identity import ManagedIdentityCredential
-    from fabric_search import SearchClient
-    from fabric_search.identity import trust_kusto_hosts
-    from fabric_search.models import VectorizedQuery
+fabric_search                  SearchClient searches an index and adds or deletes documents
+fabric_search.indexes          SearchIndexClient creates, builds and secures indexes
+fabric_search.knowledgebases   KnowledgeBaseClient retrieves passages and answers for agents
+fabric_search.aio              the same clients with async methods
+fabric_search.indexing         trains vector indexes over Lakehouse and Eventhouse tables (NumPy, Spark)
+fabric_search.identity         credentials
 
-    trust_kusto_hosts("<eventhouse>.kusto.fabric.microsoft.com")   # in trusted startup code
-    client = SearchClient("https://<eventhouse>.kusto.fabric.microsoft.com", "docs",
-                          ManagedIdentityCredential(), database="VectorsDB")
-    for r in client.search("reset my password", filter="category eq 'it'", top=10):
-        print(r["@search.score"], r["title"])
-
-The clients need only the Python standard library; azure-identity (credentials), cryptography
-(field encryption), pandas and NumPy (LocalEngine and indexing) are optional.
-"""
-from .exceptions import (ClientAuthenticationError, HttpResponseError, FeatureNotSupportedError,
-                         RequestEntityTooLargeError, ResourceExistsError, ResourceNotFoundError, ServiceRequestError)
-from ._search_client import IndexDocumentsBatch, SearchClient, SearchItemPaged
-
+The clients need only the Python standard library, plus azure-identity for credentials."""
+from ._search_client import SearchClient, SearchItemPaged
+from ._setup import check_environment, load_env_file
 from ._version import VERSION as __version__
+from .exceptions import (ClientAuthenticationError, FeatureNotSupportedError, HttpResponseError,
+                         RequestEntityTooLargeError, ResourceExistsError, ResourceNotFoundError, ServiceRequestError)
+from .models import (AnalyzedToken, IndexBuildResult, IndexingResult, IndexStatistics, QueryAnswerResult,
+                     QueryCaptionResult, VectorQuery, odata)
 
-
-def __getattr__(name):
-    if name in ("FeatureReranker", "OnnxCrossEncoder", "CascadeReranker", "CachedReranker"):
-        from ._query import rerank as _rerank
-        return getattr(_rerank, name)
-    if name in ("LocalEngine", "EventhouseEngine"):
-        from ._engines import engine as _engine
-        return getattr(_engine, name)
-    raise AttributeError(name)
-
-
-__all__ = ["SearchClient", "SearchItemPaged", "IndexDocumentsBatch",
+__all__ = ["SearchClient", "SearchItemPaged", "VectorQuery", "odata", "IndexingResult", "IndexBuildResult", "IndexStatistics",
+           "AnalyzedToken", "QueryAnswerResult", "QueryCaptionResult", "check_environment", "load_env_file",
            "HttpResponseError", "ResourceNotFoundError", "ResourceExistsError", "ClientAuthenticationError",
-           "ServiceRequestError", "RequestEntityTooLargeError", "FeatureNotSupportedError",
-           "LocalEngine", "EventhouseEngine", "__version__",
-           "FeatureReranker", "OnnxCrossEncoder", "CascadeReranker", "CachedReranker"]
+           "ServiceRequestError", "RequestEntityTooLargeError", "FeatureNotSupportedError", "__version__"]

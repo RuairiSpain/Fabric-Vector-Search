@@ -1,73 +1,14 @@
-"""Query models with the names, constructor keywords and enum values of
-azure.search.documents.models, so request-building code moves over unchanged.
-
-Fabric-only additions are prefixed `fabric_` (search effort / nprobe for the IVF index).
-"""
+"""What a query is made of and what the clients return."""
 from __future__ import annotations
 
-from enum import Enum
+import math
+from datetime import date, datetime, timezone
 from typing import Any, Dict, Optional, Sequence
 
 
-class _CaseInsensitiveEnum(str, Enum):
-    @classmethod
-    def _missing_(cls, value):
-        for m in cls:
-            if isinstance(value, str) and m.value.lower() == value.lower():
-                return m
-        return None
-
-    def __str__(self):
-        return self.value
-
-
-class VectorFilterMode(_CaseInsensitiveEnum):
-    PRE_FILTER = "preFilter"
-    POST_FILTER = "postFilter"
-    STRICT_POST_FILTER = "strictPostFilter"
-
-
-class QueryType(_CaseInsensitiveEnum):
-    SIMPLE = "simple"
-    FULL = "full"          # Lucene syntax: tier 2
-    SEMANTIC = "semantic"  # second-stage reranker from the index's semantic configuration
-
-
-class SearchMode(_CaseInsensitiveEnum):
-    ANY = "any"
-    ALL = "all"
-
-
-class QueryAnswerType(_CaseInsensitiveEnum):
-    NONE = "none"
-    EXTRACTIVE = "extractive"
-
-
-class QueryCaptionType(_CaseInsensitiveEnum):
-    NONE = "none"
-    EXTRACTIVE = "extractive"
-
-
-class QueryDebugMode(_CaseInsensitiveEnum):
-    DISABLED = "disabled"
-    ALL = "all"
-    VECTOR = "vector"
-    SEMANTIC = "semantic"
-
-
-class HybridCountAndFacetMode(_CaseInsensitiveEnum):
-    COUNT_RETRIEVABLE_RESULTS = "countRetrievableResults"
-    COUNT_ALL_RESULTS = "countAllResults"
-
-
-class VectorThresholdKind(_CaseInsensitiveEnum):
-    VECTOR_SIMILARITY = "vectorSimilarity"
-    SEARCH_SCORE = "searchScore"
-
-
-class _Model:
+class _Result:
     def as_dict(self) -> Dict[str, Any]:
-        return {k: (v.as_dict() if isinstance(v, _Model) else v) for k, v in vars(self).items() if v is not None}
+        return {k: v for k, v in vars(self).items() if v is not None}
 
     def __repr__(self):
         return f"{type(self).__name__}({', '.join(f'{k}={v!r}' for k, v in self.as_dict().items())})"
@@ -76,139 +17,117 @@ class _Model:
         return type(self) is type(other) and vars(self) == vars(other)
 
 
-class VectorThreshold(_Model):
-    kind: VectorThresholdKind
+def odata(statement: str, **values: Any) -> str:
+    """Put values into a filter: odata("category eq {c} and year ge {y}", c=user_input, y=2024). Each value
+    becomes one literal, so text from a user cannot change the filter."""
+    return statement.format(**{name: _literal(value) for name, value in values.items()})
 
 
-class VectorSimilarityThreshold(VectorThreshold):
-    """Drop vector matches below this similarity (cosine: -1..1). Applied per vector query."""
-
-    def __init__(self, *, value: float):
-        self.kind = VectorThresholdKind.VECTOR_SIMILARITY
-        self.value = float(value)
-
-
-class SearchScoreThreshold(VectorThreshold):
-    """Drop vector matches whose @search.score is below the value."""
-
-    def __init__(self, *, value: float):
-        self.kind = VectorThresholdKind.SEARCH_SCORE
-        self.value = float(value)
-
-
-class VectorQuery(_Model):
-    """Base class. Keywords as in the Azure SDK; fabric_* are Fabric IVF extensions."""
-    kind = "vector"
-
-    def __init__(self, *, k_nearest_neighbors: Optional[int] = None, fields: Optional[str] = None,
-                 exhaustive: Optional[bool] = None, oversampling: Optional[float] = None,
-                 weight: Optional[float] = None, threshold: Optional[VectorThreshold] = None,
-                 filter_override: Optional[str] = None, fabric_effort: Optional[str] = None,
-                 fabric_nprobe: Optional[int] = None):
-        self.k_nearest_neighbors = k_nearest_neighbors
-        self.fields = fields
-        self.exhaustive = exhaustive
-        self.oversampling = oversampling
-        self.weight = weight
-        self.threshold = threshold
-        self.filter_override = filter_override
-        self.fabric_effort = fabric_effort      # fast | balanced | accurate (scales the tuned nprobe)
-        self.fabric_nprobe = fabric_nprobe      # explicit number of IVF lists to probe
+def _literal(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, str):
+        return "'" + value.replace("'", "''") + "'"
+    if isinstance(value, int) or isinstance(value, float) and math.isfinite(value):
+        return str(value)
+    if isinstance(value, datetime):
+        value = value.astimezone(timezone.utc) if value.tzinfo else value
+        return value.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    if isinstance(value, date):
+        return value.strftime("%Y-%m-%dT00:00:00Z")
+    raise TypeError(f"a filter cannot hold a {type(value).__name__}")
 
 
-class VectorizedQuery(VectorQuery):
-    kind = "vector"
+class VectorQuery(_Result):
+    """One nearest-neighbour query. Give exactly one of vector, text, image_url or image_base64; text and
+    images are embedded by the vectorizer of the field's vector profile.
 
-    def __init__(self, *, vector: Sequence[float], **kwargs):
-        super().__init__(**kwargs)
-        self.vector = list(vector)
+    fields               vector field, or several separated by commas (default: the first vector field)
+    k_nearest_neighbors  results this query contributes before fusion
+    exhaustive           compare with every row
+    weight               share of this query in hybrid fusion (default 1)
+    min_similarity       drop matches below this similarity (cosine: -1..1)
+    min_score            drop matches below this @search.score
+    filter               a filter for this query only, instead of the filter of search()
+    oversampling         candidates per result on compressed fields
+    effort               "fast", "balanced" or "accurate"; nprobe sets the number of clusters directly
+    query_rewrites       "generative|count-3": also search for rewritten versions of text"""
 
-
-class VectorizableTextQuery(VectorQuery):
-    """Text embedded by the vectorizer named in the field's vector search profile."""
-    kind = "text"
-
-    def __init__(self, *, text: str, query_rewrites: Optional[str] = None, **kwargs):
-        super().__init__(**kwargs)
-        self.text = text
-        self.query_rewrites = query_rewrites
-
-
-class VectorizableImageUrlQuery(VectorQuery):
-    """Image by URL, embedded by the field's multimodal vectorizer (AI Vision, Foundry / AML, web API)."""
-    kind = "imageUrl"
-
-    def __init__(self, *, url: str, **kwargs):
-        super().__init__(**kwargs)
-        self.url = url
-
-
-class VectorizableImageBinaryQuery(VectorQuery):
-    """Base64 image, embedded by the field's multimodal vectorizer (AI Vision, Foundry / AML, web API)."""
-    kind = "imageBinary"
-
-    def __init__(self, *, base64_image: str, **kwargs):
-        super().__init__(**kwargs)
-        self.base64_image = base64_image
+    def __init__(self, *, vector: Optional[Sequence[float]] = None, text: Optional[str] = None,
+                 image_url: Optional[str] = None, image_base64: Optional[str] = None,
+                 k_nearest_neighbors: Optional[int] = None, fields: Optional[str] = None,
+                 exhaustive: Optional[bool] = None, weight: Optional[float] = None,
+                 min_similarity: Optional[float] = None, min_score: Optional[float] = None,
+                 filter: Optional[str] = None, oversampling: Optional[float] = None,  # noqa: A002
+                 effort: Optional[str] = None, nprobe: Optional[int] = None, query_rewrites: Optional[str] = None):
+        if sum(x is not None for x in (vector, text, image_url, image_base64)) != 1:
+            raise ValueError("a VectorQuery needs exactly one of vector, text, image_url or image_base64")
+        if effort not in (None, "fast", "balanced", "accurate"):
+            raise ValueError("effort must be fast | balanced | accurate")
+        self.vector = list(vector) if vector is not None else None
+        self.text, self.image_url, self.image_base64 = text, image_url, image_base64
+        self.k_nearest_neighbors, self.fields, self.exhaustive = k_nearest_neighbors, fields, exhaustive
+        self.weight, self.min_similarity, self.min_score = weight, min_similarity, min_score
+        self.filter, self.oversampling = filter, oversampling
+        self.effort, self.nprobe, self.query_rewrites = effort, nprobe, query_rewrites
 
 
-class HybridSearch(_Model):
-    def __init__(self, *, max_text_recall_size: Optional[int] = None,
-                 count_and_facet_mode: Optional[HybridCountAndFacetMode] = None):
-        self.max_text_recall_size = max_text_recall_size
-        self.count_and_facet_mode = count_and_facet_mode
+class IndexingResult(_Result):
+    """The outcome of writing or deleting one document."""
+
+    def __init__(self, *, key: str, succeeded: bool, status_code: int, error_message: Optional[str] = None):
+        self.key, self.succeeded, self.status_code, self.error_message = key, succeeded, status_code, error_message
 
 
-class QueryAnswerResult(_Model):
-    """One semantic answer (search(..., query_answer='extractive')); get_answers() returns these."""
+class QueryAnswerResult(_Result):
+    """One answer from search(..., query_answer="extractive").get_answers()."""
 
     def __init__(self, *, key: str, text: str, highlights: Optional[str] = None, score: Optional[float] = None):
-        self.key = key
-        self.text = text
-        self.highlights = highlights
-        self.score = score
-
-    def __getitem__(self, k):
-        return getattr(self, k)
+        self.key, self.text, self.highlights, self.score = key, text, highlights, score
 
 
-class QueryCaptionResult(_Model):
-    """One semantic caption (@search.captions) for a result."""
+class QueryCaptionResult(_Result):
+    """One entry of "@search.captions" in a result."""
 
     def __init__(self, *, text: str, highlights: Optional[str] = None):
-        self.text = text
-        self.highlights = highlights
-
-    def __getitem__(self, k):
-        return getattr(self, k)
+        self.text, self.highlights = text, highlights
 
 
-class AutocompleteMode(_CaseInsensitiveEnum):
-    ONE_TERM = "oneTerm"
-    TWO_TERMS = "twoTerms"
-    ONE_TERM_WITH_CONTEXT = "oneTermWithContext"
+class IndexStatistics(_Result):
+    """The number of documents, and the bytes that the source table and its vector index use."""
+
+    def __init__(self, *, document_count: int, storage_size: int, vector_index_size: int = 0):
+        self.document_count, self.storage_size = document_count, storage_size
+        self.vector_index_size = vector_index_size
 
 
-class QuerySpellerType(_CaseInsensitiveEnum):
-    NONE = "none"
-    LEXICON = "lexicon"
+class AnalyzedToken(_Result):
+    """One token from SearchIndexClient.analyze_text()."""
+
+    def __init__(self, *, token: str, start_offset: int, end_offset: int, position: int):
+        self.token, self.start_offset, self.end_offset, self.position = token, start_offset, end_offset, position
 
 
-class IndexingResult(_Model):
-    def __init__(self, *, key: str, succeeded: bool, status_code: int, error_message: Optional[str] = None):
-        self.key = key
-        self.succeeded = succeeded
-        self.status_code = status_code
-        self.error_message = error_message
+class IndexBuildResult(_Result):
+    """The outcome of SearchIndexClient.build_index().
+
+    status                 "success" or "failed"; after "failed" the index still serves its previous documents
+    row_count              source rows read; document_count: documents written (chunks count one each)
+    failed_count, errors   rows that could not be prepared, with the first 100 messages
+    embeddings_created / embeddings_reused
+    vector_index           what happened to the approximate vector index"""
+
+    def __init__(self, *, status: str, row_count: int = 0, document_count: int = 0, failed_count: int = 0,
+                 errors: Sequence[dict] = (), warnings: Sequence[str] = (), embeddings_created: int = 0,
+                 embeddings_reused: int = 0, vector_index: Optional[Dict[str, Any]] = None,
+                 start_time: Optional[str] = None, end_time: Optional[str] = None):
+        self.status, self.row_count, self.document_count = status, row_count, document_count
+        self.failed_count, self.errors, self.warnings = failed_count, list(errors), list(warnings)
+        self.embeddings_created, self.embeddings_reused = embeddings_created, embeddings_reused
+        self.vector_index, self.start_time, self.end_time = vector_index, start_time, end_time
 
 
-class IndexAction(dict):
-    """{"@search.action": "upload" | "merge" | "mergeOrUpload" | "delete", ...document}"""
-
-
-__all__ = ["VectorFilterMode", "QueryType", "SearchMode", "QueryAnswerType", "QueryCaptionType", "QueryDebugMode",
-           "HybridCountAndFacetMode", "VectorThresholdKind", "VectorThreshold", "VectorSimilarityThreshold",
-           "SearchScoreThreshold", "VectorQuery", "VectorizedQuery", "VectorizableTextQuery",
-           "VectorizableImageUrlQuery", "VectorizableImageBinaryQuery", "HybridSearch", "IndexingResult",
-           "QueryAnswerResult", "QueryCaptionResult", "AutocompleteMode", "QuerySpellerType",
-           "IndexAction"]
+__all__ = ["VectorQuery", "IndexingResult", "QueryAnswerResult", "QueryCaptionResult", "IndexStatistics",
+           "AnalyzedToken", "IndexBuildResult"]

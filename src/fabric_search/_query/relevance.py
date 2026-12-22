@@ -1,6 +1,6 @@
-"""Relevance features that run around the engine (tier 2 / 3):
+"""Relevance features that run around the engine:
 
-facets              parse AI Search facet expressions, build KQL aggregations, compute in Python
+facets              parse facet expressions, build KQL aggregations, compute in Python
 highlights          @search.highlights fragments with pre/post tags
 scoring profiles    text weights (server-side BM25) + freshness / magnitude / distance / tag functions
 semantic captions   best passages per result (extractive), optional highlights
@@ -347,10 +347,6 @@ def parse_scoring_parameters(params: Optional[Sequence[str]]) -> Dict[str, List[
     return out
 
 
-def _kind(fn) -> str:
-    return getattr(fn, "type", None) or type(fn).__name__.replace("ScoringFunction", "").lower()
-
-
 def profile_function_fields(profile) -> List[str]:
     return [fn.field_name for fn in (profile.functions or [])]
 
@@ -362,39 +358,37 @@ def apply_scoring_profile(profile, hits: List[dict], docs: Dict[str, dict], para
     if not fns:
         return
     now = now or datetime.now(timezone.utc)
-    agg = getattr(profile.function_aggregation, "value", profile.function_aggregation) or "sum"
+    agg = profile.function_aggregation or "sum"
     for h in hits:
         d = docs.get(h["id"], {})
         extras = []
         for fn in fns:
-            k = _kind(fn)
+            k = fn.kind
             v = d.get(fn.field_name) if "/" not in fn.field_name else (values_at(d, fn.field_name) or [None])[0]
             f = 0.0
             if v is not None:
                 if k == "freshness":
-                    dur = parse_duration(fn.parameters.boosting_duration).total_seconds()
+                    dur = parse_duration(fn.boosting_duration).total_seconds()
                     t = _norm(v)
                     if isinstance(t, datetime):
                         age = (now - t).total_seconds()
                         f = _interp(fn.interpolation, abs(age) / dur) if dur > 0 else 0.0
                 elif k == "magnitude":
-                    p = fn.parameters
-                    lo, hi = float(p.boosting_range_start), float(p.boosting_range_end)
+                    lo, hi = float(fn.boosting_range_start), float(fn.boosting_range_end)
                     x = float(v)
                     inside = min(lo, hi) <= x <= max(lo, hi)
                     if inside:
                         f = _interp(fn.interpolation, abs(hi - x) / (abs(hi - lo) or 1.0))
-                    elif p.should_boost_beyond_range_by_constant and ((x > hi) == (hi >= lo)):
+                    elif fn.boost_beyond_range and ((x > hi) == (hi >= lo)):
                         f = 1.0
                 elif k == "distance":
-                    p = fn.parameters
-                    ref = params.get(p.reference_point_parameter)
+                    ref = params.get(fn.reference_point_parameter)
                     pt = point_of(v)
                     if ref and pt and len(ref) == 2:
                         km = haversine_km(pt[0], pt[1], float(ref[0]), float(ref[1]))
-                        f = _interp(fn.interpolation, km / float(p.boosting_distance)) if km < float(p.boosting_distance) else 0.0
+                        f = _interp(fn.interpolation, km / float(fn.boosting_distance)) if km < float(fn.boosting_distance) else 0.0
                 elif k == "tag":
-                    tags = set(params.get(fn.parameters.tags_parameter) or [])
+                    tags = set(params.get(fn.tags_parameter) or [])
                     have = set(v if isinstance(v, list) else [v])
                     f = 1.0 if tags & {str(x) for x in have} else 0.0
             extras.append((float(fn.boost) - 1.0) * f)

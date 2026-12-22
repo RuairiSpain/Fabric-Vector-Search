@@ -1,0 +1,858 @@
+{
+ "docs": {
+  "_type": "SearchIndex",
+  "name": "docs",
+  "fields": [
+   {
+    "_type": "SearchField",
+    "name": "id",
+    "type": "Edm.String",
+    "key": true,
+    "retrievable": true,
+    "searchable": false,
+    "filterable": true,
+    "sortable": false,
+    "facetable": false
+   },
+   {
+    "_type": "SearchField",
+    "name": "title",
+    "type": "Edm.String",
+    "key": false,
+    "retrievable": true,
+    "searchable": true,
+    "filterable": false,
+    "sortable": false,
+    "facetable": false
+   },
+   {
+    "_type": "SearchField",
+    "name": "content",
+    "type": "Edm.String",
+    "key": false,
+    "retrievable": true,
+    "searchable": true,
+    "filterable": false,
+    "sortable": false,
+    "facetable": false
+   },
+   {
+    "_type": "SearchField",
+    "name": "category",
+    "type": "Edm.String",
+    "key": false,
+    "retrievable": true,
+    "searchable": false,
+    "filterable": true,
+    "sortable": false,
+    "facetable": true
+   },
+   {
+    "_type": "SearchField",
+    "name": "year",
+    "type": "Edm.Int32",
+    "key": false,
+    "retrievable": true,
+    "searchable": false,
+    "filterable": true,
+    "sortable": true,
+    "facetable": false
+   },
+   {
+    "_type": "SearchField",
+    "name": "contentVector",
+    "type": "Collection(Edm.Single)",
+    "key": false,
+    "retrievable": true,
+    "searchable": true,
+    "filterable": false,
+    "sortable": false,
+    "facetable": false,
+    "vector_search_dimensions": 32,
+    "vector_search_profile_name": "p1"
+   }
+  ],
+  "vector_search": {
+   "_type": "VectorSearch",
+   "profiles": [
+    {
+     "_type": "VectorSearchProfile",
+     "name": "p1",
+     "algorithm_configuration_name": "hnsw1",
+     "vectorizer_name": "aoai"
+    }
+   ],
+   "algorithms": [
+    {
+     "_type": "HnswAlgorithmConfiguration",
+     "name": "hnsw1",
+     "kind": "hnsw",
+     "parameters": {
+      "_type": "HnswParameters",
+      "m": 4,
+      "ef_construction": 400,
+      "ef_search": 500,
+      "metric": "cosine"
+     }
+    }
+   ],
+   "vectorizers": [
+    {
+     "_type": "AzureOpenAIVectorizer",
+     "vectorizer_name": "aoai",
+     "kind": "azureOpenAI",
+     "parameters": {
+      "_type": "AzureOpenAIVectorizerParameters",
+      "resource_url": "https://x.openai.azure.com",
+      "deployment_name": "emb",
+      "model_name": "text-embedding-3-small",
+      "api_version": "2024-10-21"
+     }
+    }
+   ],
+   "compressions": []
+  },
+  "semantic_search": {
+   "_type": "SemanticSearch",
+   "configurations": [
+    {
+     "_type": "SemanticConfiguration",
+     "name": "sem",
+     "prioritized_fields": {
+      "_type": "SemanticPrioritizedFields",
+      "title_field": {
+       "_type": "SemanticField",
+       "field_name": "title"
+      },
+      "content_fields": [
+       {
+        "_type": "SemanticField",
+        "field_name": "content"
+       }
+      ],
+      "keywords_fields": []
+     },
+     "fabric_reranker": {
+      "_type": "FabricRerankerParameters",
+      "kind": "webApi",
+      "url": "https://rerank.example/score",
+      "window": 20,
+      "api_version": "2024-10-21"
+     }
+    }
+   ]
+  }
+ },
+ "hotels": {
+  "_type": "SearchIndex",
+  "name": "hotels",
+  "fields": [
+   {
+    "_type": "SearchField",
+    "name": "id",
+    "type": "Edm.String",
+    "key": true,
+    "retrievable": true,
+    "searchable": false,
+    "filterable": true,
+    "sortable": false,
+    "facetable": false
+   },
+   {
+    "_type": "SearchField",
+    "name": "name",
+    "type": "Edm.String",
+    "key": false,
+    "retrievable": true,
+    "searchable": true,
+    "filterable": false,
+    "sortable": false,
+    "facetable": false,
+    "analyzer_name": "en.lucene"
+   },
+   {
+    "_type": "SearchField",
+    "name": "description",
+    "type": "Edm.String",
+    "key": false,
+    "retrievable": true,
+    "searchable": true,
+    "filterable": false,
+    "sortable": false,
+    "facetable": false,
+    "analyzer_name": "en.lucene",
+    "synonym_map_names": [
+     "syn"
+    ]
+   },
+   {
+    "_type": "SearchField",
+    "name": "category",
+    "type": "Edm.String",
+    "key": false,
+    "retrievable": true,
+    "searchable": false,
+    "filterable": true,
+    "sortable": false,
+    "facetable": true
+   },
+   {
+    "_type": "SearchField",
+    "name": "tags",
+    "type": "Collection(Edm.String)",
+    "key": false,
+    "retrievable": true,
+    "searchable": false,
+    "filterable": true,
+    "sortable": false,
+    "facetable": true
+   },
+   {
+    "_type": "SearchField",
+    "name": "rating",
+    "type": "Edm.Double",
+    "key": false,
+    "retrievable": true,
+    "searchable": false,
+    "filterable": true,
+    "sortable": true,
+    "facetable": true
+   },
+   {
+    "_type": "SearchField",
+    "name": "renovated",
+    "type": "Edm.DateTimeOffset",
+    "key": false,
+    "retrievable": true,
+    "searchable": false,
+    "filterable": true,
+    "sortable": true,
+    "facetable": true
+   },
+   {
+    "_type": "SearchField",
+    "name": "location",
+    "type": "Edm.GeographyPoint",
+    "key": false,
+    "retrievable": true,
+    "searchable": false,
+    "filterable": true,
+    "sortable": false,
+    "facetable": false
+   },
+   {
+    "_type": "SearchField",
+    "name": "address",
+    "type": "Edm.ComplexType",
+    "key": false,
+    "retrievable": true,
+    "searchable": false,
+    "filterable": false,
+    "sortable": false,
+    "facetable": false,
+    "fields": [
+     {
+      "_type": "SearchField",
+      "name": "city",
+      "type": "Edm.String",
+      "key": false,
+      "retrievable": true,
+      "searchable": true,
+      "filterable": true,
+      "sortable": false,
+      "facetable": true
+     },
+     {
+      "_type": "SearchField",
+      "name": "country",
+      "type": "Edm.String",
+      "key": false,
+      "retrievable": true,
+      "searchable": false,
+      "filterable": true,
+      "sortable": false,
+      "facetable": false
+     }
+    ]
+   },
+   {
+    "_type": "SearchField",
+    "name": "rooms",
+    "type": "Collection(Edm.ComplexType)",
+    "key": false,
+    "retrievable": true,
+    "searchable": false,
+    "filterable": false,
+    "sortable": false,
+    "facetable": false,
+    "fields": [
+     {
+      "_type": "SearchField",
+      "name": "type",
+      "type": "Edm.String",
+      "key": false,
+      "retrievable": true,
+      "searchable": false,
+      "filterable": true,
+      "sortable": false,
+      "facetable": true
+     },
+     {
+      "_type": "SearchField",
+      "name": "rate",
+      "type": "Edm.Double",
+      "key": false,
+      "retrievable": true,
+      "searchable": false,
+      "filterable": true,
+      "sortable": false,
+      "facetable": false
+     },
+     {
+      "_type": "SearchField",
+      "name": "smoking",
+      "type": "Edm.Boolean",
+      "key": false,
+      "retrievable": true,
+      "searchable": false,
+      "filterable": true,
+      "sortable": false,
+      "facetable": false
+     },
+     {
+      "_type": "SearchField",
+      "name": "notes",
+      "type": "Edm.String",
+      "key": false,
+      "retrievable": true,
+      "searchable": true,
+      "filterable": false,
+      "sortable": false,
+      "facetable": false
+     }
+    ]
+   },
+   {
+    "_type": "SearchField",
+    "name": "vec",
+    "type": "Collection(Edm.Single)",
+    "key": false,
+    "retrievable": true,
+    "searchable": true,
+    "filterable": false,
+    "sortable": false,
+    "facetable": false,
+    "vector_search_dimensions": 32,
+    "vector_search_profile_name": "p1"
+   },
+   {
+    "_type": "SearchField",
+    "name": "readers",
+    "type": "Collection(Edm.String)",
+    "key": false,
+    "retrievable": true,
+    "searchable": false,
+    "filterable": true,
+    "sortable": false,
+    "facetable": false,
+    "permission_filter": "userIds"
+   }
+  ],
+  "vector_search": {
+   "_type": "VectorSearch",
+   "profiles": [
+    {
+     "_type": "VectorSearchProfile",
+     "name": "p1",
+     "algorithm_configuration_name": "h"
+    },
+    {
+     "_type": "VectorSearchProfile",
+     "name": "psq",
+     "algorithm_configuration_name": "h",
+     "compression_name": "sq"
+    },
+    {
+     "_type": "VectorSearchProfile",
+     "name": "pbq",
+     "algorithm_configuration_name": "h",
+     "compression_name": "bq"
+    },
+    {
+     "_type": "VectorSearchProfile",
+     "name": "pbqt",
+     "algorithm_configuration_name": "h",
+     "compression_name": "bqt"
+    },
+    {
+     "_type": "VectorSearchProfile",
+     "name": "pdisc",
+     "algorithm_configuration_name": "h",
+     "compression_name": "disc"
+    },
+    {
+     "_type": "VectorSearchProfile",
+     "name": "pimg",
+     "algorithm_configuration_name": "h",
+     "vectorizer_name": "vision"
+    },
+    {
+     "_type": "VectorSearchProfile",
+     "name": "px",
+     "algorithm_configuration_name": "x",
+     "vectorizer_name": "w"
+    },
+    {
+     "_type": "VectorSearchProfile",
+     "name": "pi",
+     "algorithm_configuration_name": "i",
+     "vectorizer_name": "m"
+    },
+    {
+     "_type": "VectorSearchProfile",
+     "name": "plow",
+     "algorithm_configuration_name": "low"
+    }
+   ],
+   "algorithms": [
+    {
+     "_type": "HnswAlgorithmConfiguration",
+     "name": "h",
+     "kind": "hnsw",
+     "parameters": {
+      "_type": "HnswParameters",
+      "m": 4,
+      "ef_construction": 400,
+      "ef_search": 500,
+      "metric": "cosine"
+     }
+    },
+    {
+     "_type": "ExhaustiveKnnAlgorithmConfiguration",
+     "name": "x",
+     "kind": "exhaustiveKnn",
+     "parameters": {
+      "_type": "ExhaustiveKnnParameters",
+      "metric": "euclidean"
+     }
+    },
+    {
+     "_type": "IvfEmeansAlgorithmConfiguration",
+     "name": "i",
+     "kind": "fabricIvfEmeans",
+     "parameters": {
+      "_type": "IvfEmeansParameters",
+      "metric": "dotProduct",
+      "build_effort": "fast",
+      "search_effort": "accurate",
+      "nlist": 9,
+      "nprobe": 3
+     }
+    },
+    {
+     "_type": "HnswAlgorithmConfiguration",
+     "name": "low",
+     "kind": "hnsw",
+     "parameters": {
+      "_type": "HnswParameters",
+      "m": 4,
+      "ef_construction": 400,
+      "ef_search": 90,
+      "metric": "cosine"
+     }
+    }
+   ],
+   "vectorizers": [
+    {
+     "_type": "AIServicesVisionVectorizer",
+     "vectorizer_name": "vision",
+     "kind": "aiServicesVision",
+     "ai_services_vision_parameters": {
+      "_type": "AIServicesVisionParameters",
+      "resource_uri": "https://vision.cognitiveservices.azure.com",
+      "model_version": "2023-04-15",
+      "api_version": "2024-02-01"
+     }
+    },
+    {
+     "_type": "WebApiVectorizer",
+     "vectorizer_name": "w",
+     "kind": "customWebApi",
+     "web_api_parameters": {
+      "_type": "WebApiVectorizerParameters",
+      "url": "https://e.example/embed",
+      "auth_resource_id": "api://e",
+      "timeout_seconds": 30.0
+     }
+    },
+    {
+     "_type": "AzureMachineLearningVectorizer",
+     "vectorizer_name": "m",
+     "kind": "aml",
+     "aml_parameters": {
+      "_type": "AzureMachineLearningParameters",
+      "scoring_uri": "https://m.example/score",
+      "model_name": "c"
+     }
+    }
+   ],
+   "compressions": [
+    {
+     "_type": "ScalarQuantizationCompression",
+     "compression_name": "sq",
+     "kind": "scalarQuantization",
+     "parameters": {
+      "_type": "ScalarQuantizationParameters",
+      "quantized_data_type": "int8"
+     },
+     "rescoring_options": {
+      "_type": "RescoringOptions",
+      "enable_rescoring": true,
+      "default_oversampling": 4
+     }
+    },
+    {
+     "_type": "BinaryQuantizationCompression",
+     "compression_name": "bq",
+     "kind": "binaryQuantization",
+     "rescoring_options": {
+      "_type": "RescoringOptions",
+      "enable_rescoring": true,
+      "default_oversampling": 10
+     }
+    },
+    {
+     "_type": "BinaryQuantizationCompression",
+     "compression_name": "bqt",
+     "kind": "binaryQuantization",
+     "rescoring_options": {
+      "_type": "RescoringOptions",
+      "enable_rescoring": true,
+      "default_oversampling": 10
+     },
+     "truncation_dimension": 16
+    },
+    {
+     "_type": "ScalarQuantizationCompression",
+     "compression_name": "disc",
+     "kind": "scalarQuantization",
+     "parameters": {
+      "_type": "ScalarQuantizationParameters",
+      "quantized_data_type": "int8"
+     },
+     "rescoring_options": {
+      "_type": "RescoringOptions",
+      "enable_rescoring": false,
+      "rescore_storage_method": "discardOriginals"
+     }
+    }
+   ]
+  },
+  "semantic_search": {
+   "_type": "SemanticSearch",
+   "configurations": [
+    {
+     "_type": "SemanticConfiguration",
+     "name": "sem",
+     "prioritized_fields": {
+      "_type": "SemanticPrioritizedFields",
+      "title_field": {
+       "_type": "SemanticField",
+       "field_name": "name"
+      },
+      "content_fields": [
+       {
+        "_type": "SemanticField",
+        "field_name": "description"
+       }
+      ],
+      "keywords_fields": []
+     }
+    },
+    {
+     "_type": "SemanticConfiguration",
+     "name": "two",
+     "prioritized_fields": {
+      "_type": "SemanticPrioritizedFields",
+      "content_fields": [
+       {
+        "_type": "SemanticField",
+        "field_name": "description"
+       }
+      ],
+      "keywords_fields": [
+       {
+        "_type": "SemanticField",
+        "field_name": "name"
+       }
+      ]
+     },
+     "fabric_reranker": {
+      "_type": "FabricRerankerParameters",
+      "kind": "cascade",
+      "window": 50,
+      "api_version": "2024-10-21",
+      "stages": [
+       {
+        "_type": "FabricRerankerParameters",
+        "kind": "feature",
+        "window": 50,
+        "api_version": "2024-10-21"
+       },
+       {
+        "_type": "FabricRerankerParameters",
+        "kind": "azureOpenAIChat",
+        "resource_url": "https://x.openai.azure.com",
+        "deployment_name": "g",
+        "window": 10,
+        "api_version": "2024-10-21"
+       }
+      ]
+     }
+    }
+   ],
+   "default_configuration_name": "two"
+  },
+  "scoring_profiles": [
+   {
+    "_type": "ScoringProfile",
+    "name": "fresh",
+    "text_weights": {
+     "_type": "TextWeights",
+     "weights": {
+      "name": 3
+     }
+    },
+    "functions": [
+     {
+      "_type": "FreshnessScoringFunction",
+      "type": "freshness",
+      "field_name": "renovated",
+      "boost": 2.0,
+      "parameters": {
+       "_type": "FreshnessScoringParameters",
+       "boosting_duration": "P30D"
+      },
+      "interpolation": "linear"
+     },
+     {
+      "_type": "MagnitudeScoringFunction",
+      "type": "magnitude",
+      "field_name": "rating",
+      "boost": 3.0,
+      "parameters": {
+       "_type": "MagnitudeScoringParameters",
+       "boosting_range_start": 1,
+       "boosting_range_end": 5,
+       "should_boost_beyond_range_by_constant": true
+      },
+      "interpolation": "constant"
+     },
+     {
+      "_type": "DistanceScoringFunction",
+      "type": "distance",
+      "field_name": "location",
+      "boost": 4.0,
+      "parameters": {
+       "_type": "DistanceScoringParameters",
+       "reference_point_parameter": "here",
+       "boosting_distance": 10
+      },
+      "interpolation": "linear"
+     },
+     {
+      "_type": "TagScoringFunction",
+      "type": "tag",
+      "field_name": "tags",
+      "boost": 5.0,
+      "parameters": {
+       "_type": "TagScoringParameters",
+       "tags_parameter": "mine"
+      },
+      "interpolation": "linear"
+     }
+    ],
+    "function_aggregation": "maximum"
+   }
+  ],
+  "default_scoring_profile": "fresh",
+  "suggesters": [
+   {
+    "_type": "SearchSuggester",
+    "name": "sg",
+    "source_fields": [
+     "name"
+    ]
+   }
+  ],
+  "analyzers": [
+   {
+    "_type": "CustomAnalyzer",
+    "name": "codes",
+    "tokenizer_name": "grams",
+    "token_filters": [
+     "lowercase",
+     "cut"
+    ],
+    "char_filters": [
+     "dash"
+    ]
+   },
+   {
+    "_type": "PatternAnalyzer",
+    "name": "pat",
+    "pattern": "[,;]+",
+    "lower_case_terms": true,
+    "stopwords": [
+     "x"
+    ]
+   },
+   {
+    "_type": "StopAnalyzer",
+    "name": "stp",
+    "stopwords": [
+     "the"
+    ]
+   },
+   {
+    "_type": "LuceneStandardAnalyzer",
+    "name": "std",
+    "max_token_length": 20,
+    "stopwords": [
+     "a"
+    ]
+   }
+  ],
+  "encryption_key": {
+   "_type": "SearchResourceEncryptionKey",
+   "key_name": "k",
+   "key_version": "1",
+   "vault_uri": "https://v.vault.azure.net"
+  },
+  "description": "d",
+  "fabric_source_table": "Hotels",
+  "tokenizers": [
+   {
+    "_type": "NGramTokenizer",
+    "name": "grams",
+    "odata_kind": "nGram",
+    "min_gram": 2,
+    "max_gram": 3
+   }
+  ],
+  "token_filters": [
+   {
+    "_type": "TruncateTokenFilter",
+    "name": "cut",
+    "odata_kind": "truncate",
+    "length": 5
+   }
+  ],
+  "char_filters": [
+   {
+    "_type": "MappingCharFilter",
+    "name": "dash",
+    "odata_kind": "mapping",
+    "mappings": [
+     "-=>_"
+    ]
+   }
+  ],
+  "fabric_sensitivity_label_field": "category",
+  "fabric_sensitivity_label_unlabeled": "deny"
+ },
+ "synonym_map": {
+  "_type": "SynonymMap",
+  "name": "syn",
+  "synonyms": [
+   "a, b"
+  ],
+  "format": "solr"
+ },
+ "label": {
+  "_type": "FabricSensitivityLabel",
+  "label_id": "L1",
+  "name": "Secret",
+  "priority": 2,
+  "allowed_principals": [
+   "all"
+  ]
+ },
+ "knowledge_base": {
+  "_type": "KnowledgeBase",
+  "name": "kb",
+  "knowledge_sources": [
+   {
+    "_type": "KnowledgeSourceReference",
+    "name": "a"
+   }
+  ],
+  "retrieval_reasoning_effort": {
+   "_type": "KnowledgeRetrievalLowReasoningEffort",
+   "kind": "low"
+  },
+  "output_mode": "answerSynthesis",
+  "models": [
+   {
+    "_type": "KnowledgeBaseAzureOpenAIModel",
+    "kind": "azureOpenAI",
+    "azure_open_ai_parameters": {
+     "_type": "AzureOpenAIVectorizerParameters",
+     "resource_url": "https://x.openai.azure.com",
+     "deployment_name": "g",
+     "api_version": "2024-10-21"
+    }
+   }
+  ],
+  "retrieval_instructions": "r",
+  "answer_instructions": "s"
+ },
+ "knowledge_sources": [
+  {
+   "_type": "SearchIndexKnowledgeSource",
+   "name": "a",
+   "kind": "searchIndex",
+   "search_index_parameters": {
+    "_type": "SearchIndexKnowledgeSourceParameters",
+    "search_index_name": "docs",
+    "source_data_fields": [
+     {
+      "_type": "SearchIndexFieldReference",
+      "name": "id"
+     }
+    ],
+    "search_fields": [],
+    "semantic_configuration_name": "sem"
+   },
+   "description": "A"
+  },
+  {
+   "_type": "RemoteSharePointKnowledgeSource",
+   "name": "sp",
+   "kind": "remoteSharePoint",
+   "remote_share_point_parameters": {
+    "_type": "RemoteSharePointKnowledgeSourceParameters",
+    "filter_expression": "Path:\"x\"",
+    "resource_metadata": [
+     "Author"
+    ],
+    "entity_types": [
+     "driveItem",
+     "listItem"
+    ]
+   }
+  },
+  {
+   "_type": "WebKnowledgeSource",
+   "name": "web",
+   "kind": "web",
+   "web_parameters": {
+    "_type": "WebKnowledgeSourceParameters",
+    "allowed_domains": [
+     "learn.microsoft.com"
+    ],
+    "blocked_domains": []
+   }
+  }
+ ]
+}

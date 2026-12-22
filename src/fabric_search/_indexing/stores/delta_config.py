@@ -1,14 +1,4 @@
-"""PerfConfig: the settings this experiment adds on top of fabric_search._indexing.IndexConfig.
-
-They mirror Azure AI Search vector compression settings:
-
-| fabric_search._native              | Azure AI Search equivalent                          |
-|-----------------------|-----------------------------------------------------|
-| vector_codec          | narrow types (Edm.Half / SByte) + scalar / binary quantization |
-| keep_original         | "preserveOriginals" vs "discardOriginals" rescore storage |
-| oversampling          | rescoringOptions.defaultOversampling                 |
-| truncate_dimension    | truncationDimension (Matryoshka / MRL models only)   |
-"""
+"""Storage settings of DeltaLakehouseStore: the codec of the stored vectors, rescoring and truncation."""
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
@@ -22,7 +12,8 @@ DEFAULT_KEEP_ORIGINAL = {"float32": "none", "bfloat16": "none", "float16": "none
 
 
 @dataclass
-class PerfConfig:
+class DeltaStoreConfig:
+    """How DeltaLakehouseStore stores and reads vectors."""
     vector_codec: str = "bfloat16"          # float32 | bfloat16 | float16 | int8 | binary
     keep_original: Optional[str] = None     # none | bfloat16 | float16 | float32 (None = codec default)
     oversampling: Optional[float] = None    # candidates = k * oversampling before rescoring (None = codec default)

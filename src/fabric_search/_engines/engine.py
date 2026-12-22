@@ -17,7 +17,7 @@ from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .generation import IncompatibleGeneration, indexed_core
-from ..exceptions import HttpResponseError, FeatureNotSupportedError, ResourceNotFoundError, missing_table
+from ..exceptions import ClientAuthenticationError, HttpResponseError, FeatureNotSupportedError, ResourceNotFoundError, missing_table
 from .._query.fields import retrievable_leaf
 from .kql import (EXACT_MAX_ROWS, MIN_SELECTIVITY, Names, _SEARCH_DOC_RESERVED, _doc_columns, avg_len_query, build_search, count_query,
                   data_key_record_query, data_key_versions_query, fetch_query, prepare_search_filters, q,
@@ -56,7 +56,7 @@ def hidden_columns(index: SearchIndex) -> List[Tuple[str, str]]:
         if needs_hidden_column(f, inside):
             cols.append((hidden_text_column(path), "string"))
     for f in index.vector_fields():
-        spec = spec_for(index.profile_for(f)[3])
+        spec = spec_for(index.vector_profile(f).compression)
         if spec is not None:
             cols.append((code_column(f.name), "dynamic"))
             if spec.kind == "scalar":
@@ -90,8 +90,8 @@ def _prepare_vector(index, field, value, *, normalize=True):
         raise ValueError(f"{field.name}: expected {field.vector_search_dimensions} dimensions, got {len(values)}")
     if not all(math.isfinite(x) for x in values):
         raise ValueError(f"{field.name}: vector must be finite")
-    _, algo, _, comp = index.profile_for(field)
-    metric = str(_val(getattr(getattr(algo, "parameters", None), "metric", "cosine")))
+    profile = index.vector_profile(field)
+    metric, comp = profile.metric, profile.compression
     if normalize and metric == "cosine":
         values = l2_normalize(values)
     return values, metric, comp
@@ -100,7 +100,7 @@ def _prepare_vector(index, field, value, *, normalize=True):
 def prepare_document(index: SearchIndex, doc: Dict[str, Any], normalize: bool = True, cipher=None) -> Dict[str, Any]:
     """Validate and convert one document: known fields only, key present, vector dims checked,
     cosine vectors L2-normalised client-side, complex values checked, hidden analyzed text and
-    quantized codes computed (tier 2), retrievable-only fields encrypted (tier 4, CMK)."""
+    quantized codes computed, retrievable-only fields encrypted."""
     from .._query.analysis import (field_analyzers, hidden_text_column, leaf_text_fields, needs_hidden_column,
                                    values_at)
     from .._query.quantization import code_column, encode, scale_column, spec_for
@@ -137,10 +137,6 @@ def prepare_document(index: SearchIndex, doc: Dict[str, Any], normalize: bool = 
     if cipher is not None:
         out = cipher.encrypt_doc(out)
     return out
-
-
-def _val(x):
-    return getattr(x, "value", x)
 
 
 def _batches(records: List[dict]):
@@ -193,10 +189,9 @@ class EventhouseEngine:
     supports_ordered_window = True
 
     def __init__(self, conn, index_ttl: float = 300, state_ttl: float = 30, stats_ttl: float = 3600,
-                 results_cache_max_age: Optional[str] = None, key_wrapper=None, *, allow_key_initialization=False):
+                 key_wrapper=None, *, allow_key_initialization=False):
         self.conn = conn
         self.index_ttl, self.state_ttl, self.stats_ttl = index_ttl, state_ttl, stats_ttl
-        # results_cache_max_age remains accepted for compatibility but no result cache is requested.
         self._cache = _TTLCache()
         self._pinned: Dict[str, SearchIndex] = {}
         self._cipher_lock = threading.Lock()
@@ -306,6 +301,50 @@ class EventhouseEngine:
     def labels(self, cred=None) -> list:
         from ..indexes.models import _Model
         return [_Model.from_dict(d) for d in self._reg_get("sensitivityLabel", None, cred)]
+
+    # ---------------------------------------------------------------- the user behind a user token
+    def current_principal(self, cred=None) -> Dict[str, str]:
+        """Object id and tenant of the identity that sends the query, as the database sees it."""
+        rows = self.conn.query("print d = current_principal_details() | project object_id = tostring(d.ObjectId), "
+                               "tenant = tostring(d.Authority)", credential=cred)[0]
+        if len(rows) != 1 or not rows[0].get("object_id"):
+            raise ClientAuthenticationError("Eventhouse did not report the user behind the token", status_code=403)
+        return rows[0]
+
+    def known_groups(self, index: SearchIndex, labels: Sequence[Any] = ()) -> List[str]:
+        """Every group id used by the documents or the sensitivity labels of the index."""
+        from .._security.permissions import MAX_KNOWN_GROUPS
+        hit, ok = self._cache.get(("groups", index.table), self.stats_ttl)
+        if ok:
+            return hit
+        found = set()
+        for f in index.permission_fields().get("groupIds", []):
+            rows = self.conn.query(f"{q(index.table)} | mv-expand fvs_g = todynamic({q(f)}) to typeof(string)"
+                                   f" | where isnotempty(fvs_g) and fvs_g != 'all' | distinct fvs_g"
+                                   f" | take {MAX_KNOWN_GROUPS + 1}")[0]
+            found |= {r["fvs_g"] for r in rows}
+        found |= {p for l in labels for p in (l.allowed_principals or []) if p != "all"}
+        if len(found) > MAX_KNOWN_GROUPS:
+            raise ClientAuthenticationError(f"the index uses more than {MAX_KNOWN_GROUPS} groups; give the client "
+                                            "identity_resolver=", status_code=403)
+        self._cache.put(("groups", index.table), sorted(found))
+        return sorted(found)
+
+    def member_of(self, groups: Sequence[str], tenant: str, cred) -> List[str]:
+        """Which of these groups the user behind cred belongs to (transitively), as the database sees it."""
+        from .._security.permissions import _GUID
+        groups, out = [g for g in groups if _GUID.fullmatch(g)], []
+        if groups and not _GUID.fullmatch(tenant or ""):
+            raise ClientAuthenticationError("Eventhouse did not report the user's tenant", status_code=403)
+        for i in range(0, len(groups), 200):
+            tests = ", ".join(f"iff(current_principal_is_member_of('aadgroup={g};{tenant}'), '{g}', '')"
+                              for g in groups[i:i + 200])
+            rows = self.conn.query(f"print g = pack_array({tests}) | mv-expand g to typeof(string)"
+                                   " | where isnotempty(g) | project g", credential=cred)[0]
+            out += [r["g"] for r in rows]
+        if not set(out) <= set(groups):
+            raise ClientAuthenticationError("Eventhouse returned unexpected groups", status_code=403)
+        return out
 
     def cipher(self, index: SearchIndex, *, expected_key_ids=None):
         if not index.encryption_key:
@@ -494,7 +533,7 @@ class EventhouseEngine:
 
     def fetch(self, index: SearchIndex, ids: Sequence[str], select: List[str], cred=None,
               security=None) -> Dict[str, dict]:
-        """Documents by key. security: an _odata node (tier 4 trimming) applied server-side."""
+        """Documents by key. security: an _odata node applied server-side."""
         from .._query.odata import KqlContext
         out: Dict[str, dict] = {}
         ids = list(ids)
@@ -540,7 +579,7 @@ class EventhouseEngine:
         if any(a in ("merge", "mergeOrUpload") or a == "upload" and not assume_new for a in action_names):
             raise FeatureNotSupportedError("direct Eventhouse document replacement",
                 "Merge, mergeOrUpload and replacement upload require atomic writes. "
-                "Use fabric_assume_new=True only for append-only uploads of new, unique keys.")
+                "Use new_keys_only=True only for append-only uploads of new, unique keys.")
         if any(a not in ("upload", "delete") for a in action_names):
             raise ValueError("unsupported indexing action")
 
@@ -583,7 +622,6 @@ class LocalEngine:
     """In-process engine: e-means IVF in NumPy for vectors, and a Python implementation of
     everything else (full filters, BM25 with analyzers and synonyms, compression, facets,
     security trimming)."""
-    atomic_writes = True         # a batch replaces documents under one lock
     supports_window = True
     supports_ordered_window = True
 
@@ -592,7 +630,6 @@ class LocalEngine:
                  key_wrapper=None):
         index.permission_fields()
         self.index, self.nlist, self.nprobe, self.seed = index, nlist, nprobe, seed
-        self._indexer_generation = uuid.uuid4().hex
         self._docs: Dict[str, dict] = {}
         self._rows_lock = threading.RLock()
         self._backends = {}
@@ -893,6 +930,17 @@ class LocalEngine:
     def index_actions(self, index, actions, cred=None, assume_new=False):
         with self._rows_lock:
             return self._index_actions(index, actions)
+
+    def replace_documents(self, documents):
+        """Replace every document in one step."""
+        rows = {}
+        for d in documents:
+            row = prepare_document(self.index, deepcopy(d), cipher=self._cipher)
+            rows[row[self.index.key_field.name]] = row
+        with self._rows_lock:
+            self._docs = rows
+            self._backends.clear()
+            self._toks.clear()
 
     def _index_actions(self, index, actions):
         key = index.key_field.name

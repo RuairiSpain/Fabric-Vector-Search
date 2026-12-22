@@ -1,13 +1,13 @@
-"""Text analysis (tier 2): built-in and custom analyzers, stemmers and synonym maps.
+"""Text analysis: built-in and custom analyzers, stemmers and synonym maps.
 
 Analyzers run in the SDK, so Eventhouse stays a plain table: for every searchable field
 that does not use the default analyzer (or lives inside a complex type) the SDK writes a
 hidden column `fvs_t_<path>` holding the analyzed tokens, space-separated, at upload time.
 Queries are analyzed with the field's search analyzer and matched against that column, so
-stemming ("running" -> "run"), ASCII folding, n-grams and custom pipelines behave like
-Azure AI Search without any server-side code.
+stemming ("running" -> "run"), ASCII folding, n-grams and custom pipelines need
+no code in Eventhouse.
 
-Built-in analyzer names (AI Search names):
+Built-in analyzer names:
     standard.lucene (default), standardasciifolding.lucene, keyword, simple, stop, whitespace,
     pattern, en.lucene / en.microsoft (Porter stemming), es.*, fr.*, de.*, pt.*, it.*, nl.*
     (stop words + light stemming)
@@ -387,40 +387,24 @@ def _builtin(name: str) -> Optional[Analyzer]:
     return None
 
 
-def _component(registry: Dict[str, Callable], item, defs: Dict[str, object]):
-    """item: a built-in name, or the name of a custom definition in the index."""
-    name = getattr(item, "value", item)
-    d = defs.get(name)
-    if d is not None:
-        kind = d.odata_kind
-        params = {k: v for k, v in d.as_dict().items() if k not in ("_type", "name", "odata_kind")}
-        return registry[kind](**params)
-    if name not in registry:
-        raise ValueError(f"unknown analysis component {name!r}")
-    return registry[name]()
+def _component(registry: Dict[str, Callable], item):
+    """item: a built-in name, or an AnalysisComponent with options."""
+    kind, options = (item, {}) if isinstance(item, str) else (item.kind, item.options or {})
+    if kind not in registry:
+        raise ValueError(f"unknown analysis component {kind!r}")
+    return registry[kind](**options)
+
+
+def custom_analyzer(a) -> Analyzer:
+    return Analyzer(a.name, _component(TOKENIZERS, a.tokenizer),
+                    [_component(TOKEN_FILTERS, f) for f in (a.token_filters or [])],
+                    [_component(CHAR_FILTERS, c) for c in (a.char_filters or [])])
 
 
 def build_analyzer(name: Optional[str], index=None) -> Analyzer:
-    name = getattr(name, "value", name)
     for a in (getattr(index, "analyzers", None) or []):
         if a.name == name:
-            if type(a).__name__ == "CustomAnalyzer":
-                tdefs = {t.name: t for t in (index.tokenizers or [])}
-                fdefs = {t.name: t for t in (index.token_filters or [])}
-                cdefs = {t.name: t for t in (index.char_filters or [])}
-                tok = _component(TOKENIZERS, a.tokenizer_name, tdefs)
-                return Analyzer(a.name, tok, [_component(TOKEN_FILTERS, f, fdefs) for f in (a.token_filters or [])],
-                                [_component(CHAR_FILTERS, c, cdefs) for c in (a.char_filters or [])])
-            if type(a).__name__ == "PatternAnalyzer":
-                filt = [TOKEN_FILTERS["lowercase"]()] if a.lower_case_terms is not False else []
-                if a.stopwords:
-                    filt.append(_stopper(a.stopwords))
-                return Analyzer(a.name, tok_regex(a.pattern or r"\W+"), filt)
-            if type(a).__name__ == "StopAnalyzer":
-                return Analyzer(a.name, TOKENIZERS["lowercase"](), [_stopper(a.stopwords or ENGLISH_STOP_WORDS)])
-            if type(a).__name__ == "LuceneStandardAnalyzer":
-                filt = [TOKEN_FILTERS["lowercase"]()] + ([_stopper(a.stopwords)] if a.stopwords else [])
-                return Analyzer(a.name, TOKENIZERS["standard"](max_token_length=a.max_token_length or 255), filt)
+            return custom_analyzer(a)
     b = _builtin(name)
     if b is None:
         raise ValueError(f"unknown analyzer {name!r}")

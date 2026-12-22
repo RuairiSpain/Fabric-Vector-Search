@@ -18,6 +18,8 @@ BM25_K1, BM25_B = 1.2, 0.75
 
 
 class KeywordIndex:
+    """The BM25 term tables of a Lakehouse source, built and read with Spark."""
+
     def __init__(self, spark, store, index):
         self.spark, self.store, self.index = spark, store, index
         self.fields = [f.name for f in index.fields if f.searchable and not f.is_vector and f.type == "Edm.String"]
@@ -27,8 +29,7 @@ class KeywordIndex:
         self.terms_table, self.docs_table, self.state_table = (f"{src}_veckw_{x}" for x in ("terms", "docs", "state"))
         analysis = [[f.name, f.index_analyzer_name or f.analyzer_name or "standard.lucene"]
                     for f in index.fields if f.name in self.fields]
-        parts = [analysis] + [[x.as_dict() for x in (getattr(index, a) or [])]
-                              for a in ("analyzers", "tokenizers", "token_filters", "char_filters")]
+        parts = [analysis, [a.as_dict() for a in index.analyzers or []]]
         self.analysis = hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()
 
     # ------------------------------------------------------------------ build / refresh

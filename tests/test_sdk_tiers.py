@@ -1,34 +1,30 @@
 """Tests for the tier 2, 3 and 4 features of the client SDK.
 
-Run from experiments/search-preview:  python3 tests/test_sdk_tiers.py
+Run:  python3 tests/test_sdk_tiers.py
 Network is never used: Azure OpenAI, Graph, AI Vision, OneLake and Key Vault calls go through
 fake transports or the fabric_* override hooks.
 """
 import base64
-import io
 import json
 import math
 import os
 import random
 import unittest
 import warnings
-import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, ".."))
 warnings.filterwarnings("ignore", category=UserWarning)
 
 from test_sdk import DIM, FakeKusto, cos, hashing_vectorizer, overlap_reranker  # noqa: E402
-from fabric_search import ClientAuthenticationError, HttpResponseError, ResourceNotFoundError, SearchClient
+from fabric_search import ClientAuthenticationError, ResourceNotFoundError, SearchClient
 from fabric_search._engines.engine import EventhouseEngine, LocalEngine, prepare_document  # noqa: E402
 from fabric_search._http import Response  # noqa: E402
 from fabric_search.identity import OnBehalfOf, StaticTokenCredential  # noqa: E402
-from fabric_search.indexes import SearchIndexClient, SearchIndexerClient  # noqa: E402
+from fabric_search.indexes import SearchIndexClient  # noqa: E402
 from fabric_search.indexes._index_client import create_commands, validate_index  # noqa: E402
-from fabric_search._ingest.indexer import Reader, run_indexer  # noqa: E402
 from fabric_search.indexes.models import *  # noqa: E402,F401,F403
-from fabric_search.models import (IndexingResult, VectorizableImageBinaryQuery,
-                                  VectorizableImageUrlQuery, VectorizableTextQuery, VectorizedQuery)
+from fabric_search.models import VectorQuery
 
 GUID = "00000000-0000-0000-0000-0000000000{:02d}"
 WORDS_TEXT = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike"
@@ -54,26 +50,14 @@ def hotel_index(**kw):
         SearchField(name="vec", type="Collection(Edm.Single)", vector_search_dimensions=DIM,
                     vector_search_profile_name=kw.pop("profile", "p1"), searchable=True),
     ] + kw.pop("extra_fields", [])
-    vs = VectorSearch(
-        profiles=[VectorSearchProfile(name="p1", algorithm_configuration_name="h"),
-                  VectorSearchProfile(name="psq", algorithm_configuration_name="h", compression_name="sq"),
-                  VectorSearchProfile(name="pbq", algorithm_configuration_name="h", compression_name="bq"),
-                  VectorSearchProfile(name="pbqt", algorithm_configuration_name="h", compression_name="bqt"),
-                  VectorSearchProfile(name="pdisc", algorithm_configuration_name="h", compression_name="disc"),
-                  VectorSearchProfile(name="pimg", algorithm_configuration_name="h", vectorizer_name="vision")],
-        algorithms=[HnswAlgorithmConfiguration(name="h")],
-        compressions=[ScalarQuantizationCompression(compression_name="sq", rescoring_options=RescoringOptions(default_oversampling=4)),
-                      BinaryQuantizationCompression(compression_name="bq", rescoring_options=RescoringOptions(default_oversampling=10)),
-                      BinaryQuantizationCompression(compression_name="bqt", truncation_dimension=16,
-                                                    rescoring_options=RescoringOptions(default_oversampling=10)),
-                      ScalarQuantizationCompression(compression_name="disc", rescoring_options=RescoringOptions(
-                          enable_rescoring=False, rescore_storage_method="discardOriginals"))],
-        vectorizers=[AIServicesVisionVectorizer(vectorizer_name="vision", ai_services_vision_parameters=AIServicesVisionParameters(
-            resource_uri="https://vision.cognitiveservices.azure.com"))])
-    sem = SemanticSearch(configurations=[SemanticConfiguration(
-        name="sem", prioritized_fields=SemanticPrioritizedFields(title_field=SemanticField(field_name="name"),
-                                                                 content_fields=[SemanticField(field_name="description")]))])
-    return SearchIndex(name=kw.pop("name", "hotels"), fields=fields, vector_search=vs, semantic_search=sem, **kw)
+    profile = VectorSearchProfile
+    profiles = [profile(name="p1"), profile(name="psq", compression=VectorCompression(oversampling=4)),
+                profile(name="pbq", compression=VectorCompression(kind="binary", oversampling=10)),
+                profile(name="pbqt", compression=VectorCompression(kind="binary", truncate_dimensions=16, oversampling=10)),
+                profile(name="pdisc", compression=VectorCompression(discard_originals=True)),
+                profile(name="pimg", vectorizer=AIVisionVectorizer(endpoint="https://vision.cognitiveservices.azure.com"))]
+    return SearchIndex(name=kw.pop("name", "hotels"), fields=fields, vector_profiles=profiles, semantic_configurations=[
+        SemanticConfiguration(name="sem", title_field="name", content_fields=["description"])], **kw)
 
 
 CITIES = [("Madrid", "Spain", (-3.70, 40.42)), ("Paris", "France", (2.35, 48.86)), ("Seattle", "USA", (-122.33, 47.61))]
@@ -109,7 +93,7 @@ def local(index=None, docs=None, **kw):
     index = index or hotel_index()
     eng = LocalEngine(index, docs if docs is not None else hotel_docs(), **{k: kw.pop(k) for k in list(kw)
                                                                           if k in ("synonym_maps", "labels", "key_wrapper")})
-    return SearchClient("memory://", index.name, None, fabric_engine=eng, vectorizer=hashing_vectorizer,
+    return SearchClient(None, index.name, engine=eng, vectorizer=hashing_vectorizer,
                         reranker=overlap_reranker, page_size=10, **kw), eng
 
 
@@ -141,7 +125,7 @@ class TestFacetsHighlightsScoring(unittest.TestCase):
         self.assertEqual(sum(x["count"] for x in b), len(self.eng.docs))
 
     def test_facets_on_vector_search_count_the_window(self):
-        r = self.client.search(None, vector_queries=[VectorizedQuery(vector=[0.1] * DIM, k_nearest_neighbors=20)],
+        r = self.client.search(None, vector_queries=[VectorQuery(vector=[0.1] * DIM, k_nearest_neighbors=20)],
                                facets=["category"], top=20)
         list(r)
         self.assertEqual(sum(x["count"] for x in r.get_facets()["category"]), 20)
@@ -156,17 +140,15 @@ class TestFacetsHighlightsScoring(unittest.TestCase):
 
     def test_scoring_profile_functions_and_text_weights(self):
         idx = hotel_index(scoring_profiles=[
-            ScoringProfile(name="fresh", functions=[FreshnessScoringFunction(
-                field_name="renovated", boost=10, parameters=FreshnessScoringParameters(boosting_duration="P3650D"))]),
-            ScoringProfile(name="rated", functions=[MagnitudeScoringFunction(
-                field_name="rating", boost=20, parameters=MagnitudeScoringParameters(boosting_range_start=1,
-                                                                                   boosting_range_end=5))]),
-            ScoringProfile(name="tagged", functions=[TagScoringFunction(field_name="tags", boost=50,
-                                                                        parameters=TagScoringParameters(tags_parameter="mytags"))]),
-            ScoringProfile(name="near", functions=[DistanceScoringFunction(
-                field_name="location", boost=50, parameters=DistanceScoringParameters(
-                    reference_point_parameter="here", boosting_distance=50))]),
-            ScoringProfile(name="nameweight", text_weights=TextWeights(weights={"name": 5.0}))])
+            ScoringProfile(name="fresh", functions=[ScoringFunction(kind="freshness", field_name="renovated", boost=10,
+                                                                    boosting_duration="P3650D")]),
+            ScoringProfile(name="rated", functions=[ScoringFunction(kind="magnitude", field_name="rating", boost=20,
+                                                                    boosting_range_start=1, boosting_range_end=5)]),
+            ScoringProfile(name="tagged", functions=[ScoringFunction(kind="tag", field_name="tags", boost=50,
+                                                                     tags_parameter="mytags")]),
+            ScoringProfile(name="near", functions=[ScoringFunction(
+                kind="distance", field_name="location", boost=50, reference_point_parameter="here", boosting_distance=50)]),
+            ScoringProfile(name="nameweight", text_weights={"name": 5.0})])
         validate_index(idx)
         c, _ = local(idx)
         base = list(c.search("hotel", top=10, select="id,rating"))
@@ -182,8 +164,7 @@ class TestFacetsHighlightsScoring(unittest.TestCase):
         with self.assertRaises(ValueError):
             list(c.search("hotel", scoring_profile="missing"))
         with self.assertRaises(ValueError):
-            MagnitudeScoringFunction(field_name="rating", boost=1.0, parameters=MagnitudeScoringParameters(
-                boosting_range_start=0, boosting_range_end=1))
+            ScoringFunction(kind="magnitude", field_name="rating", boost=1.0, boosting_range_start=0, boosting_range_end=1)
 
 
 class TestQuerySyntaxAnalyzersSynonyms(unittest.TestCase):
@@ -192,10 +173,10 @@ class TestQuerySyntaxAnalyzersSynonyms(unittest.TestCase):
         cls.index = hotel_index(syn=["s1"])
         synonyms = [SynonymMap(name="s1", synonyms=["usa, united states, america", "color => colour", "jacuzzi => spa"])]
         cls.client, cls.eng = local(cls.index, synonym_maps=synonyms)
-        cls.preview_client, _ = local(cls.index, synonym_maps=synonyms)
+        cls.full_client, _ = local(cls.index, synonym_maps=synonyms)
 
     def ids(self, q, **kw):
-        c = self.preview_client if kw.get("query_type") == "full" else self.client
+        c = self.full_client if kw.get("query_type") == "full" else self.client
         return {r["id"] for r in c.search(q, top=200, select="id", **kw)}
 
     def test_full_lucene_syntax(self):
@@ -212,7 +193,7 @@ class TestQuerySyntaxAnalyzersSynonyms(unittest.TestCase):
         both = self.ids("description:hotel AND NOT description:pool", query_type="full")
         self.assertTrue(both and all("pool" not in self.eng.docs[i]["description"] for i in both))
         self.assertEqual(self.ids("address/city:madrid", query_type="full"), madrid)
-        boosted = list(self.preview_client.search("spa^5 OR wifi", query_type="full", top=5, select="id,description"))
+        boosted = list(self.full_client.search("spa^5 OR wifi", query_type="full", top=5, select="id,description"))
         self.assertIn("spa", boosted[0]["description"])
 
     def test_simple_syntax_operators(self):
@@ -255,7 +236,7 @@ class TestQuerySyntaxAnalyzersSynonyms(unittest.TestCase):
         self.assertIn("fvs_t_description", doc)
         self.assertIn("fvs_t_address__city", doc)
         self.assertIn("fvs_t_rooms__notes", doc)
-        cmds = create_commands(self.index, table_exists=False)
+        cmds = create_commands(self.index, None)
         self.assertIn("address:dynamic", cmds[0])
         self.assertIn("fvs_t_description:string", cmds[0])
         self.assertIn("fvs_t_description", [c for c in cmds if "ingestion json mapping" in c][0])
@@ -283,12 +264,12 @@ class TestCompressionAndPerQueryFilters(unittest.TestCase):
         docs = [{"id": "near", "vec": [1., .1] + q[2:], "category": "allowed"},
                 {"id": "far", "vec": [1., .9] + q[2:], "category": "blocked"}]
         c, _ = local(hotel_index(profile="pbq"), docs)
-        exact = VectorizedQuery(vector=q, exhaustive=True, k_nearest_neighbors=2)
+        exact = VectorQuery(vector=q, exhaustive=True, k_nearest_neighbors=2)
         hits = list(c.search(vector_queries=[exact], filter="category eq 'allowed'"))
         self.assertEqual([r["id"] for r in hits], ["near"])
         self.assertAlmostEqual(hits[0]["@search.score"], 1 / math.sqrt(1.01))
         with self.assertRaisesRegex(ValueError, "requires preFilter"):
-            c.search(vector_queries=[VectorizedQuery(vector=q)], filter="category eq 'allowed'",
+            c.search(vector_queries=[VectorQuery(vector=q)], filter="category eq 'allowed'",
                      vector_filter_mode="strictPostFilter")
         c, _ = local(hotel_index(profile="pdisc"), docs)
         with self.assertRaisesRegex(ValueError, "retained original"):
@@ -301,7 +282,7 @@ class TestCompressionAndPerQueryFilters(unittest.TestCase):
         rec = []
         for _ in range(8):
             q = [rnd.gauss(0, 1) for _ in range(DIM)]
-            got = {r["id"] for r in c.search(None, vector_queries=[VectorizedQuery(vector=q, k_nearest_neighbors=10, **vq)],
+            got = {r["id"] for r in c.search(None, vector_queries=[VectorQuery(vector=q, k_nearest_neighbors=10, **vq)],
                                              top=10, select="id")}
             exact = {d["id"] for d in sorted(docs, key=lambda d: -cos(q, d["vec"]))[:10]}
             rec.append(len(got & exact) / 10)
@@ -327,819 +308,22 @@ class TestCompressionAndPerQueryFilters(unittest.TestCase):
         idx = hotel_index(profile="pbq")
         conn = FakeKusto(lambda csl, p: [[{"avg_len": 5.0}]] if "avg_len" in csl else None)
         conn.registry.append({"kind": "index", "name": "hotels", "definition": idx.to_json(), "etag": "e", "deleted": False})
-        c = SearchClient("https://x.kusto.fabric.microsoft.com", "hotels", None, database="db", fabric_engine=EventhouseEngine(conn))
-        list(c.search(None, vector_queries=[VectorizedQuery(vector=[0.5] * DIM, k_nearest_neighbors=5)], top=5))
+        c = SearchClient("https://x.kusto.fabric.microsoft.com", "hotels", None, database="db", engine=EventhouseEngine(conn))
+        list(c.search(None, vector_queries=[VectorQuery(vector=[0.5] * DIM, k_nearest_neighbors=5)], top=5))
         csl = [q for q in conn.queries if "fvs_ranked" in q[0]][-1][0]
         self.assertIn("bitset_count_ones(binary_xor(tolong(fvs_q_vec[0])", csl)
         self.assertIn("sort by score desc, id asc | take 50", csl)       # k=5 x oversampling 10
         self.assertIn("series_cosine_similarity(fvs_q_v0, todynamic(vec))", csl)   # rescoring
 
-    def test_filter_override_per_vector_query(self):
+    def test_filter_per_vector_query(self):
         c, eng = local()
         q = [0.2] * DIM
         res = list(c.search(None, vector_queries=[
-            VectorizedQuery(vector=q, k_nearest_neighbors=10, filter_override="category eq 'Luxury'")],
+            VectorQuery(vector=q, k_nearest_neighbors=10, filter="category eq 'Luxury'")],
             filter="category eq 'Budget'", top=10, select="id,category"))
         self.assertTrue(res and all(r["category"] == "Luxury" for r in res))
 
 
-# ============================================================================ indexer
-def _docx(text):
-    b = io.BytesIO()
-    with zipfile.ZipFile(b, "w") as z:
-        z.writestr("word/document.xml", '<w:document xmlns:w="x"><w:body><w:p><w:r><w:t>' + text +
-                   "</w:t></w:r></w:p></w:body></w:document>")
-    return b.getvalue()
-
-
-class TestIndexerPipeline(unittest.TestCase):
-    def setUp(self):
-        self.conn = FakeKusto()
-        chunk_index = SearchIndex(name="chunks", fields=[
-            SimpleField(name="cid", type="Edm.String", key=True, filterable=True),
-            SimpleField(name="parent", type="Edm.String", filterable=True),
-            SearchableField(name="text"), SimpleField(name="title", type="Edm.String"),
-            SearchField(name="v", type="Collection(Edm.Single)", vector_search_dimensions=DIM,
-                        vector_search_profile_name="p")],
-            vector_search=VectorSearch(profiles=[VectorSearchProfile(name="p", algorithm_configuration_name="h")],
-                                       algorithms=[HnswAlgorithmConfiguration(name="h")]))
-        self.engine = LocalEngine(chunk_index, [])
-        self.client = SearchClient("memory://", "chunks", None, fabric_engine=self.engine)
-        self.embeds = []
-
-        def embedder(texts, skill):
-            self.embeds += texts
-            return [hashing_vectorizer(t) for t in texts]
-        self.ixc = SearchIndexerClient("https://x.kusto.fabric.microsoft.com", None, fabric_connection=self.conn,
-                                       fabric_search_client_factory=lambda name: self.client, fabric_embedder=embedder)
-        self.skillset = SearchIndexerSkillset(name="ss", skills=[
-            SplitSkill(inputs=[InputFieldMappingEntry(name="text", source="/document/body")],
-                       outputs=[OutputFieldMappingEntry(name="textItems", target_name="pages")],
-                       maximum_page_length=60, page_overlap_length=10),
-            AzureOpenAIEmbeddingSkill(context="/document/pages/*", resource_url="https://x.openai.azure.com",
-                                      deployment_name="emb", inputs=[InputFieldMappingEntry(name="text", source="/document/pages/*")],
-                                      outputs=[OutputFieldMappingEntry(name="embedding", target_name="vec")])],
-            index_projection=SearchIndexerIndexProjection(selectors=[SearchIndexerIndexProjectionSelector(
-                target_index_name="chunks", parent_key_field_name="parent", source_context="/document/pages/*",
-                mappings=[InputFieldMappingEntry(name="text", source="/document/pages/*"),
-                          InputFieldMappingEntry(name="v", source="/document/pages/*/vec"),
-                          InputFieldMappingEntry(name="title", source="/document/title")])]))
-
-    def _run_inline(self, rows, state, *, skillset=None, batch_size=100, max_failed=0, **options):
-        ds = SearchIndexerDataSourceConnection(
-            name="ds", type="fabricInline", fabric_records=rows,
-            data_change_detection_policy=HighWaterMarkChangeDetectionPolicy(high_water_mark_column_name="seq"))
-        ix = SearchIndexer(name="ix", target_index_name="chunks", data_source_name="ds",
-                           parameters={"max_failed_items": max_failed})
-        embedder = options.pop("embedder", lambda texts, skill: [hashing_vectorizer(t) for t in texts])
-        return run_indexer(ix, ds, skillset, lambda _: self.engine.index, lambda _: self.client,
-                           state, options.pop("http", None), options.pop("cred", None), embedder=embedder,
-                           batch_size=batch_size, **options)
-
-    def test_projection_cleanup_cannot_delete_later_parent_write_reusing_child_key(self):
-        from copy import deepcopy
-
-        sk = deepcopy(self.skillset)
-        sk.index_projection.parameters.projection_mode = "includeIndexingParentDocuments"
-        later_key = "p_pages_1"
-        rows = [{"cid": "p", "seq": 10, "body": "short replacement"},
-                {"cid": later_key, "seq": 11, "text": "later parent"}]
-        for read_batch, write_batch in ((10, 100), (1, 100), (1, 2)):
-            with self.subTest(read_batch=read_batch, write_batch=write_batch):
-                self.client.upload_documents([{"cid": later_key, "parent": "p", "text": "old child"}])
-                state = {"tracking": 9}
-                result = self._run_inline(rows, state, skillset=sk, rows_per_batch=read_batch, batch_size=write_batch)
-                self.assertEqual((result["status"], state["tracking"]), ("success", 11))
-                self.assertEqual(self.engine.docs.get(later_key, {}).get("text"), "later parent")
-
-    def test_unconfirmed_projection_cleanup_stops_later_conflicting_parent_until_replay(self):
-        from copy import deepcopy
-        sk = deepcopy(self.skillset)
-        sk.index_projection.parameters.projection_mode = "includeIndexingParentDocuments"
-        self.client.upload_documents([{"cid": "p_pages_1", "parent": "p", "text": "old child"}])
-        rows = [{"cid": "p", "seq": 10, "body": "short replacement"},
-                {"cid": "p_pages_1", "seq": 11, "text": "later parent"}]
-        delete = self.client.delete_documents
-        self.client.delete_documents = lambda _: []  # no acknowledgement and no effect
-        state = {"tracking": 9}
-        result = self._run_inline(rows, state, skillset=sk, rows_per_batch=1)
-        self.assertEqual((result["status"], state["tracking"], self.engine.docs["p_pages_1"]["text"]),
-                         ("transientFailure", 9, "old child"))
-        self.client.delete_documents = delete
-        result = self._run_inline(rows, state, skillset=sk, rows_per_batch=1)
-        self.assertEqual((result["status"], state["tracking"], self.engine.docs["p_pages_1"]["text"]),
-                         ("success", 11, "later parent"))
-
-    def test_invalid_cached_or_fresh_cosine_embedding_can_recover_without_reset(self):
-        from fabric_search._ingest.embedding_cache import MemoryEmbeddingCache, fingerprint
-
-        rows = [{"cid": "p", "seq": 10, "body": "replacement"}]
-        old = {"cid": "old-child", "parent": "p", "text": "keep"}
-        self.client.upload_documents([old])
-        cache = MemoryEmbeddingCache()
-        fp = fingerprint(self.skillset.skills[1], "replacement")
-        state = {"tracking": 9}
-        result = self._run_inline(rows, state, skillset=self.skillset, cache=cache, embedder=lambda *_: [[0.] * DIM])
-        self.assertEqual((result["status"], state["tracking"], set(self.engine.docs), cache.get_many([fp])),
-                         ("transientFailure", 9, {"old-child"}, {}))
-
-        # Simulate an entry written by an older runner before it knew the destination metric.
-        cache.put_many({fp: [0.] * DIM})
-        calls = []
-
-        def recovered(texts, _):
-            calls.extend(texts)
-            return [[1.] * DIM for _ in texts]
-
-        write = self.client.index_documents
-        self.client.index_documents = lambda _: []
-        result = self._run_inline(rows, state, skillset=self.skillset, cache=cache, embedder=recovered)
-        self.assertEqual((result["status"], state["tracking"], set(self.engine.docs), cache.get_many([fp])),
-                         ("transientFailure", 9, {"old-child"}, {fp: [0.] * DIM}))
-        self.client.index_documents = write
-        result = self._run_inline(rows, state, skillset=self.skillset, cache=cache, embedder=recovered)
-        self.assertEqual((result["status"], state["tracking"], calls, cache.get_many([fp])),
-                         ("success", 10, ["replacement", "replacement"], {fp: [1.] * DIM}))
-        self.assertNotIn("old-child", self.engine.docs)
-
-    def test_stale_width_cache_hit_does_not_fail_fresh_chunk_with_unset_dimensions(self):
-        from fabric_search._ingest.embedding_cache import MemoryEmbeddingCache
-        self.assertIsNone(self.skillset.skills[1].dimensions)
-        body = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima " * 2
-        cache = MemoryEmbeddingCache()
-        state = {"tracking": 9}
-        result = self._run_inline([{"cid": "p", "seq": 10, "body": body}], state, skillset=self.skillset, cache=cache)
-        self.assertEqual(result["status"], "success")
-        fps = sorted(cache.data)
-        self.assertGreaterEqual(len(fps), 2)
-        # One page keeps an entry from an older, narrower deployment; the next page has no entry.
-        cache.data = {fps[0]: [1.] * (DIM - 1)}
-        calls = []
-
-        def embedder(texts, _):
-            calls.append(len(texts))
-            return [hashing_vectorizer(t) for t in texts]
-
-        rows = [{"cid": "q", "seq": 11, "body": "unrelated"}, {"cid": "p", "seq": 12, "body": body}]
-        result = self._run_inline(rows, state, skillset=self.skillset, cache=cache, embedder=embedder)
-        self.assertEqual((result["status"], state["tracking"]), ("success", 12))
-        self.assertTrue(all(len(v) == DIM for v in cache.data.values()))
-        self.assertTrue(all(len(d["v"]) == DIM for k, d in self.engine.docs.items() if k.startswith("p_")))
-        self.assertLessEqual(len(calls), 4)
-
-        # A provider that keeps returning mixed widths is a real failure: bounded calls, no checkpoint,
-        # no document mutation and no cache publication.
-        cache.data = {fps[0]: [1.] * (DIM - 1)}
-        saved, calls = dict(self.engine.docs), []
-
-        def broken(texts, _):
-            calls.append(len(texts))
-            return [[1.] * (DIM + i) for i in range(len(texts))]
-
-        result = self._run_inline([{"cid": "p", "seq": 13, "body": body}], state, skillset=self.skillset,
-                                  cache=cache, embedder=broken)
-        self.assertEqual((result["status"], state["tracking"], self.engine.docs, cache.data),
-                         ("transientFailure", 12, saved, {fps[0]: [1.] * (DIM - 1)}))
-        self.assertLessEqual(len(calls), 3)
-
-    def _custom_vector_skillset(self):
-        from copy import deepcopy
-        sk = deepcopy(self.skillset)
-        self.assertIsNone(sk.skills[1].dimensions)
-        sk.skills.append(WebApiSkill(uri="https://skills.example.com/check", context="/document/pages/*",
-                                     inputs=[InputFieldMappingEntry(name="vector", source="/document/pages/*/vec")],
-                                     outputs=[OutputFieldMappingEntry(name="vector", target_name="checked")]))
-        sk.index_projection.selectors[0].mappings[1].source = "/document/pages/*/checked"
-        return sk
-
-    def test_stale_cache_entry_never_reaches_custom_skill_input(self):
-        from fabric_search._http import HttpPipeline
-        from fabric_search._ingest.embedding_cache import MemoryEmbeddingCache, fingerprint
-
-        sk = self._custom_vector_skillset()
-        self.client.upload_documents([{"cid": "old-child", "parent": "p", "text": "old"}])
-        cache = MemoryEmbeddingCache()
-        fp = fingerprint(sk.skills[1], "replacement")
-        cache.put_many({fp: [1.] * (DIM - 1)})  # an entry from an older, narrower deployment
-        reads, sent, embedded = [], [], []
-        get_many = cache.get_many
-        cache.get_many = lambda hashes: reads.append(list(hashes)) or get_many(hashes)
-
-        def custom(method, url, headers, body):
-            values = json.loads(body)["values"]
-            sent.append([len(v["data"]["vector"]) for v in values])
-            # The custom skill accepts only the provider's current width; rejection is per record.
-            return Response(200, {}, json.dumps({"values": [
-                {"recordId": v["recordId"], "data": {"vector": v["data"]["vector"]}} if len(v["data"]["vector"]) == DIM
-                else {"recordId": v["recordId"], "errors": [{"message": "wrong width"}]} for v in values]}).encode())
-
-        def embedder(texts, _):
-            embedded.extend(texts)
-            return [hashing_vectorizer(t) for t in texts]
-
-        state = {"tracking": 9}
-        result = self._run_inline([{"cid": "p", "seq": 10, "body": "replacement"}], state, skillset=sk, cache=cache,
-                                  embedder=embedder, http=HttpPipeline(transport=custom, retries=0),
-                                  allowed_skill_destinations={"https://skills.example.com": None})
-        self.assertEqual((result["status"], state["tracking"], result["fabric_embeddings_reused"]), ("success", 10, 0))
-        self.assertEqual((reads, sent, embedded), ([], [[DIM]], ["replacement"]))
-        self.assertEqual(set(self.engine.docs), {"p_pages_0"})
-        self.assertEqual(len(self.engine.docs["p_pages_0"]["v"]), DIM)
-
-    def test_custom_skill_anywhere_disables_cache_reads_and_cache_triggered_row_retries(self):
-        from fabric_search._http import HttpPipeline
-        from fabric_search._ingest.embedding_cache import MemoryEmbeddingCache, fingerprint
-
-        # The Web API skill runs before the embedding skill, so a cache-triggered no-cache retry would
-        # restart the row and call it again.
-        sk = self._custom_vector_skillset()
-        sk.skills = [sk.skills[2], sk.skills[0], sk.skills[1]]
-        sk.skills[0].inputs[0].source, sk.skills[0].context = "/document/body", "/document"
-        sk.skills[0].outputs[0].target_name = "unused"
-        sk.index_projection.selectors[0].mappings[1].source = "/document/pages/*/vec"
-        self.client.upload_documents([{"cid": "old-child", "parent": "p", "text": "old"}])
-        cache = MemoryEmbeddingCache()
-        fp = fingerprint(sk.skills[2], "replacement")
-        cache.put_many({fp: [1.] * (DIM - 1)})  # shape-valid, but fails destination validation
-        reads, calls, embedded = [], [], []
-        get_many = cache.get_many
-        cache.get_many = lambda hashes: reads.append(list(hashes)) or get_many(hashes)
-
-        def custom(*_):
-            calls.append(1)
-            return Response(200, {}, b'{"values":[{"recordId":"0","data":{"vector":[]}}]}')
-
-        def embedder(texts, _):
-            embedded.extend(texts)
-            return [hashing_vectorizer(t) for t in texts]
-
-        state = {"tracking": 9}
-        result = self._run_inline([{"cid": "p", "seq": 10, "body": "replacement"}], state, skillset=sk, cache=cache,
-                                  embedder=embedder, http=HttpPipeline(transport=custom, retries=0),
-                                  allowed_skill_destinations={"https://skills.example.com": None})
-        self.assertEqual((len(calls), len(reads), embedded), (1, 0, ["replacement"]))
-        self.assertEqual((result["status"], state["tracking"], result["fabric_embeddings_reused"]), ("success", 10, 0))
-        self.assertEqual(len(self.engine.docs["p_pages_0"]["v"]), DIM)
-        self.assertEqual(len(cache.data[fp]), DIM)  # validated fresh vectors are still published
-
-        # A built-in-only skillset keeps reading and reusing the cache.
-        embedded.clear()
-        result = self._run_inline([{"cid": "p", "seq": 11, "body": "replacement"}], state, skillset=self.skillset,
-                                  cache=cache, embedder=embedder)
-        self.assertEqual((result["status"], result["fabric_embeddings_reused"], embedded), ("success", 1, []))
-        self.assertEqual(len(reads), 1)
-
-    def test_custom_skill_rejection_and_transport_errors_are_not_retried_without_cache(self):
-        from fabric_search._http import HttpPipeline
-        from fabric_search._ingest.embedding_cache import MemoryEmbeddingCache, fingerprint
-
-        sk = self._custom_vector_skillset()
-        self.client.upload_documents([{"cid": "old-child", "parent": "p", "text": "old"}])
-        saved = dict(self.engine.docs)
-        record_error = json.dumps({"values": [{"recordId": "0", "errors": [{"message": "rejected"}]}]}).encode()
-        cases = [("record", lambda: Response(200, {}, record_error), "HttpResponseError: web API skill returned"),
-                 ("auth", lambda: Response(401, {}, b'{"error":{"code":"Denied","message":"no"}}'), "HTTP 401"),
-                 ("throttle", lambda: Response(429, {}, b'{"error":{"code":"Busy","message":"slow"}}'), "HTTP 429"),
-                 ("server", lambda: Response(503, {}, b'{"error":{"code":"Down","message":"down"}}'), "HTTP 503")]
-        for name, response, diagnostic in cases:
-            with self.subTest(name):
-                cache = MemoryEmbeddingCache()
-                fp = fingerprint(sk.skills[1], "replacement")
-                cache.put_many({fp: [1.] * DIM})
-                calls, embedded = [], []
-
-                def transport(*_):
-                    calls.append(1)
-                    return response()
-
-                state = {"tracking": 9}
-                result = self._run_inline(
-                    [{"cid": "p", "seq": 10, "body": "replacement"}], state, skillset=sk, cache=cache,
-                    embedder=lambda texts, _: embedded.extend(texts) or [hashing_vectorizer(t) for t in texts],
-                    http=HttpPipeline(transport=transport, retries=0),
-                    allowed_skill_destinations={"https://skills.example.com": None})
-                self.assertEqual((result["status"], state["tracking"], self.engine.docs, cache.data),
-                                 ("transientFailure", 9, saved, {fp: [1.] * DIM}))
-                # One batch call plus the existing one-row isolation call; no extra cache-bypass replay.
-                self.assertEqual((len(calls), embedded), (2, ["replacement"] * 2))
-                self.assertIn(diagnostic, " ".join(e["message"] for e in result["errors"]))
-
-    def test_clean_run_cache_publication_is_byte_bounded_and_best_effort(self):
-        import gzip
-        from types import SimpleNamespace
-        from unittest.mock import patch
-        from fabric_search._engines import engine as _engine
-        from fabric_search._engines.kusto import KustoConnection
-        from fabric_search._ingest.embedding_cache import KustoEmbeddingCache
-        from fabric_search._ingest import indexer as _indexer
-
-        limit = 3000
-        sent, fail_next = [], []
-
-        def send(method, url, headers, body=None, **_):
-            if fail_next:
-                fail_next.pop()
-                raise HttpResponseError("ingest rejected", status_code=503)
-            raw = gzip.decompress(body)
-            sent.append((len(body), len(raw), [json.loads(line) for line in raw.decode().split("\n")]))
-
-        transport = SimpleNamespace(uri="https://x.kusto.fabric.microsoft.com", db="db",
-                                    http=SimpleNamespace(send=send), _headers=lambda cred, extra=None: dict(extra or {}))
-        conn = FakeKusto()
-        conn.ingest_stream = lambda *a, **k: KustoConnection.ingest_stream(transport, *a, **k)
-        cache = KustoEmbeddingCache(conn, "ix_embcache")
-        cache.get_many = lambda hashes: {}
-        rows = [{"cid": f"p{i}", "seq": 10 + i, "body": f"document number {i} " + WORDS_TEXT} for i in range(6)]
-        with patch.object(_engine, "INGEST_MAX_BYTES", limit):
-            state = {"tracking": 9}
-            result = self._run_inline(rows, state, skillset=self.skillset, cache=cache)
-            self.assertEqual((result["status"], state["tracking"]), ("success", 15))
-            self.assertGreater(len(sent), 1)
-            self.assertTrue(all(compressed <= limit and raw <= limit for compressed, raw, _ in sent))
-            published = {r["h"] for _, _, recs in sent for r in recs}
-            self.assertEqual(len(published), sum(len(recs) for _, _, recs in sent))
-            self.assertGreaterEqual(len(published), 6)
-
-            # One failed batch and one entry that cannot fit any request: the rest still publish.
-            sent.clear()
-            fail_next.append(True)
-            entries = {f"{i:064x}": [0.123456789] * DIM for i in range(12)}
-            entries["f" * 64] = [0.123456789] * 400
-            warnings = []
-            _indexer._publish_embeddings(cache, entries, warnings)
-            published = {r["h"] for _, _, recs in sent for r in recs}
-            self.assertNotIn("f" * 64, published)
-            self.assertTrue(published and published < set(entries) - {"f" * 64})
-            self.assertTrue(all(compressed <= limit and raw <= limit for compressed, raw, _ in sent))
-            self.assertEqual(len(warnings), 1)
-
-    def test_failed_run_publishes_no_cache_entries_even_for_written_rows(self):
-        from fabric_search._ingest.embedding_cache import MemoryEmbeddingCache
-        puts = []
-        cache = MemoryEmbeddingCache()
-        cache.put_many = lambda items: puts.append(dict(items))
-        rows = [{"cid": "a", "seq": 10, "body": "written first"}, {"cid": "b", "seq": 11, "body": "fails"}]
-
-        def embedder(texts, _):
-            return [[0.] * DIM if t == "fails" else hashing_vectorizer(t) for t in texts]
-
-        for read_batch in (1, 10):
-            with self.subTest(read_batch=read_batch):
-                state = {"tracking": 9}
-                result = self._run_inline(rows, state, skillset=self.skillset, cache=cache, embedder=embedder,
-                                          rows_per_batch=read_batch, max_failed=5)
-                self.assertEqual((result["status"], state["tracking"], puts), ("transientFailure", 9, []))
-                self.assertIn("a_pages_0", self.engine.docs)
-
-    def test_empty_object_survives_enrichment_including_nested_null(self):
-        from fabric_search._ingest.indexer import SkillRunner, _get, _wrap
-
-        sk = SearchIndexerSkillset(name="objects", skills=[ShaperSkill(
-            inputs=[InputFieldMappingEntry(name="payload", source="/document/original")],
-            outputs=[OutputFieldMappingEntry(name="output", target_name="shaped")])])
-        root = {"original": _wrap({"empty": {}, "optional": None, "$": "literal object field"})}
-        SkillRunner(None, None).run(sk, root)
-        self.assertEqual(_get(root, root, [], "/document/shaped/payload"),
-                         {"empty": {}, "optional": None, "$": "literal object field"})
-
-    def test_incomplete_skill_responses_leave_projection_and_checkpoint_intact(self):
-        from copy import deepcopy
-        from fabric_search._http import HttpPipeline
-        state = {"tracking": 9}
-        self.client.upload_documents([{"cid": "old-chunk", "parent": "p", "text": "old"}])
-        docs = [{"cid": "p", "seq": 10, "body": "updated"}]
-        for vectors in ([], [[float("nan")] * DIM], [[1e100] * DIM], [[1.0]], [[1.0] * DIM] * 2):
-            with self.subTest(response=len(vectors)):
-                sk = deepcopy(self.skillset)
-                sk.skills[1].dimensions = DIM
-                r = self._run_inline(docs, state, skillset=sk, embedder=lambda *_: vectors)
-                self.assertEqual((r["status"], state["tracking"]), ("transientFailure", 9))
-                self.assertEqual(set(self.engine.docs), {"old-chunk"})
-
-        sk = deepcopy(self.skillset)
-        sk.skills = [WebApiSkill(uri="https://skills.example.com/chunks",
-                                 inputs=[InputFieldMappingEntry(name="text", source="/document/body")],
-                                 outputs=[OutputFieldMappingEntry(name="output", target_name="pages")])]
-        for values in ([], [{"recordId": "0", "data": {}}],
-                       [{"recordId": "0", "data": {"output": "not a collection"}}],
-                       [{"recordId": "1", "data": {"output": ["new"]}}],
-                       [{"recordId": "0", "data": {"output": []}}] * 2):
-            with self.subTest(response=values):
-                http = HttpPipeline(transport=lambda *_: Response(200, {}, json.dumps({"values": values}).encode()))
-                r = self._run_inline(docs, state, skillset=sk, http=http,
-                                     allowed_skill_destinations={"https://skills.example.com": None})
-                self.assertEqual((r["status"], state["tracking"]), ("transientFailure", 9))
-                self.assertEqual(set(self.engine.docs), {"old-chunk"})
-
-        sk = deepcopy(self.skillset)
-        sk.skills[1].dimensions = None
-        r = self._run_inline(docs, state, skillset=sk, embedder=lambda *_: [[1.0]])
-        self.assertEqual((r["status"], state["tracking"]), ("transientFailure", 9))
-        self.assertEqual(set(self.engine.docs), {"old-chunk"})
-
-    def test_azure_embedding_response_associates_only_complete_unique_input_indices(self):
-        from fabric_search._http import HttpPipeline
-        from fabric_search.identity import wrap
-        from fabric_search._ingest.indexer import SkillRunner
-        sk = self.skillset.skills[1]
-        sk.dimensions = 2
-        records = [{"index": 1, "embedding": [0, 1]}, {"index": 0, "embedding": [1, 0]}]
-        body = {"data": records}
-        http = HttpPipeline(transport=lambda *_: Response(200, {}, json.dumps(body).encode()))
-        runner = SkillRunner(http, wrap(StaticTokenCredential("fixture")))
-        inputs = [{"text": "first"}, {"text": "second"}]
-        self.assertEqual(runner._AzureOpenAIEmbeddingSkill(sk, inputs),
-                         [{"embedding": [1, 0]}, {"embedding": [0, 1]}])
-        for indices in ([0, 0], [0, 2], [0, True]):
-            for record, idx in zip(records, indices):
-                record["index"] = idx
-            with self.assertRaises(ValueError):
-                runner._AzureOpenAIEmbeddingSkill(sk, inputs)
-
-    def test_invalid_projected_vectors_preserve_existing_children(self):
-        from copy import deepcopy
-        from fabric_search._http import HttpPipeline
-
-        sk = deepcopy(self.skillset)
-        sk.skills = [WebApiSkill(uri="https://skills.example.com/chunks", inputs=[],
-                                 outputs=[OutputFieldMappingEntry(name="chunks", target_name="pages")])]
-        sk.index_projection.selectors[0].mappings[1].source = "/document/pages/*/vector"
-        self.client.upload_documents([{"cid": "old-child", "parent": "p", "text": "old", "v": [1.] * DIM}])
-        saved = self.engine.docs
-        for chunk in ({}, {"vector": {}}, {"vector": [0.] * DIM}, {"vector": [1e-100] * DIM},
-                      {"vector": [1.]}, {"vector": [float("inf")] * DIM}, {"vector": [1e100] * DIM}):
-            with self.subTest(chunk=chunk):
-                state = {"tracking": 9}
-                r = {"values": [{"recordId": "0", "data": {"chunks": [{"vector": [1.] * DIM}, chunk]}}]}
-                http = HttpPipeline(transport=lambda *_: Response(200, {}, json.dumps(r).encode()))
-                result = self._run_inline([{"cid": "p", "seq": 10}], state, skillset=sk, http=http,
-                                          allowed_skill_destinations={"https://skills.example.com": None})
-                self.assertEqual((result["status"], state["tracking"], self.engine.docs),
-                                 ("transientFailure", 9, saved))
-
-    def test_projected_replacement_must_be_acknowledged_before_stale_delete(self):
-        self.client.upload_documents([{"cid": "old-child", "parent": "p", "text": "old"}])
-        state = {"tracking": 9}
-        write = self.client.index_documents
-        self.client.index_documents = lambda _: []  # missing upload acknowledgement
-        rows = [{"cid": "p", "seq": 10, "body": "new"}]
-        result = self._run_inline(rows, state, skillset=self.skillset)
-        self.assertEqual((result["status"], state["tracking"], set(self.engine.docs)),
-                         ("transientFailure", 9, {"old-child"}))
-        self.client.index_documents = write
-        result = self._run_inline(rows, state, skillset=self.skillset)
-        self.assertEqual((result["status"], state["tracking"], set(self.engine.docs)), ("success", 10, {"p_pages_0"}))
-
-    def test_euclidean_projection_accepts_zero_embedding_and_explicit_optional_null(self):
-        from copy import deepcopy
-        from fabric_search._http import HttpPipeline
-        from fabric_search._ingest.embedding_cache import MemoryEmbeddingCache, fingerprint
-        self.engine.index.vector_search.algorithms[0].parameters.metric = "euclidean"
-        rows = [{"cid": "p", "seq": 10, "body": "new"}]
-        state = {"tracking": 9}
-        cache = MemoryEmbeddingCache()
-        result = self._run_inline(rows, state, skillset=self.skillset, cache=cache,
-                                  embedder=lambda *_: [[0.] * DIM])
-        self.assertEqual((result["status"], state["tracking"], self.engine.docs.get("p_pages_0", {}).get("v")),
-                         ("success", 10, [0.] * DIM))
-        fp = fingerprint(self.skillset.skills[1], "new")
-        self.assertEqual(cache.get_many([fp]), {fp: [0.] * DIM})
-
-        def unused_embedder(*_):
-            self.fail("a valid Euclidean zero should be reused")
-
-        result = self._run_inline([dict(rows[0], seq=11)], state, skillset=self.skillset, cache=cache,
-                                  embedder=unused_embedder)
-        self.assertEqual((result["status"], result["fabric_embeddings_reused"]), ("success", 1))
-
-        sk = deepcopy(self.skillset)
-        sk.skills = [WebApiSkill(uri="https://skills.example.com/chunks", inputs=[],
-                                 outputs=[OutputFieldMappingEntry(name="chunks", target_name="pages")])]
-        r = {"values": [{"recordId": "0", "data": {"chunks": [{"vec": None}]}}]}
-        http = HttpPipeline(transport=lambda *_: Response(200, {}, json.dumps(r).encode()))
-        result = self._run_inline([{"cid": "p", "seq": 12}], state, skillset=sk, http=http,
-                                  allowed_skill_destinations={"https://skills.example.com": None})
-        self.assertEqual((result["status"], state["tracking"], self.engine.docs["p_pages_0"]["v"]),
-                         ("success", 12, None))
-
-    def _run_delta_revisions(self, rows, state, **indexer_options):
-        ds = SearchIndexerDataSourceConnection(
-            name="ds", type="fabricLakehouseTable", connection_string="workspace=w;item=i",
-            container=SearchIndexerDataContainer(name="docs"),
-            data_change_detection_policy=HighWaterMarkChangeDetectionPolicy(high_water_mark_column_name="seq"),
-            data_deletion_detection_policy=SoftDeleteColumnDeletionDetectionPolicy(
-                soft_delete_column_name="deleted", soft_delete_marker_value="yes"))
-        ix = SearchIndexer(name="ix", target_index_name="chunks", data_source_name="ds",
-                           field_mappings=[FieldMapping(source_field_name="logical", target_field_name="cid")],
-                           **indexer_options)
-        return run_indexer(ix, ds, None, lambda _: self.engine.index, lambda _: self.client,
-                           state, None, None, delta_reader=lambda *_: iter(rows), rows_per_batch=1)
-
-    def test_delta_orders_revisions_and_refuses_same_mapped_key_ties(self):
-        run = self._run_delta_revisions
-        state = {"tracking": 9}
-        r = run([{"logical": "p", "seq": 11, "deleted": "yes"},
-                 {"logical": "p", "seq": 10, "text": "old"},
-                 {"logical": "q", "seq": 11, "text": "other key"}], state)
-        self.assertEqual((r["status"], state["tracking"], set(self.engine.docs)), ("success", 11, {"q"}))
-        r = run([{"logical": "q", "seq": 12, "text": "updated"},
-                 {"logical": "q", "seq": 12, "deleted": "yes"}], state)
-        self.assertEqual((r["status"], state["tracking"], self.engine.docs["q"]["text"]),
-                         ("transientFailure", 11, "other key"))
-
-    def test_tracked_delta_missing_mark_refuses_all_writes(self):
-        for unmarked in ({"logical": "missing"}, {"logical": "null", "seq": None, "deleted": "yes"},
-                         {"logical": "blank", "seq": ""}):
-            with self.subTest(unmarked=unmarked):
-                state = {"tracking": 9}
-                result = self._run_delta_revisions([{"logical": "valid", "seq": 10}, unmarked], state)
-                self.assertEqual((result["status"], state["tracking"], self.engine.docs), ("transientFailure", 9, {}))
-                self.assertEqual(result["errors"][0]["kind"], "reader_failed")
-
-    def test_output_mapping_cannot_collapse_distinct_tied_source_keys(self):
-        state = {"tracking": 9}
-        with self.assertRaisesRegex(ValueError, "output.*document key"):
-            self._run_delta_revisions(
-                [{"logical": "p", "final": "same", "seq": 10}, {"logical": "q", "final": "same", "seq": 10}],
-                state, output_field_mappings=[FieldMapping(source_field_name="/document/final", target_field_name="cid")])
-        self.assertEqual((state["tracking"], self.engine.docs), (9, {}))
-
-    def test_missing_and_failed_actions_replay_even_when_failures_are_tolerated(self):
-        rows = [{"cid": key, "seq": 2} for key in ("written", "failed", "missing")]
-        write = self.client.index_documents
-        for batch_size in (3, 100):  # threshold flush and final flush
-            with self.subTest(batch_size=batch_size):
-                self.client.delete_documents([{"cid": key} for key in self.engine.docs])
-                state = {"tracking": 1}
-
-                def incomplete(batch):
-                    good = write(type(batch)([batch.actions[0]]))
-                    return [IndexingResult(key="failed", succeeded=False, status_code=503,
-                                           error_message="write unavailable"), *good]
-
-                self.client.index_documents = incomplete
-                r = self._run_inline(rows, state, batch_size=batch_size, max_failed=-1)
-                self.assertEqual((r["status"], r["failed_item_count"]), ("transientFailure", 2))
-                self.assertEqual({e["key"]: e["kind"] for e in r["errors"]},
-                                 {"failed": "write_failed", "missing": "write_unconfirmed"})
-                self.assertEqual((state["tracking"], set(self.engine.docs)), (1, {"written"}))
-
-                self.client.index_documents = write
-                r = self._run_inline(rows, state)
-                self.assertEqual((r["status"], r["failed_item_count"], state["tracking"]), ("success", 0, 2))
-                self.assertEqual(set(self.engine.docs), {"written", "failed", "missing"})
-
-    def test_tolerated_item_failure_does_not_commit_tracking(self):
-        state = {"tracking": 9}
-        r = self._run_inline([{"seq": 10}, {"cid": "healthy", "seq": 11}], state, max_failed=2)
-        self.assertEqual((r["status"], r["failed_item_count"], state["tracking"]), ("transientFailure", 1, 9))
-        self.assertEqual(set(self.engine.docs), {"healthy"})
-
-    def test_reader_exception_never_commits_tracking(self):
-        from unittest.mock import patch
-
-        def interrupted(*_):
-            yield {"cid": "healthy", "seq": 10}, False
-            raise OSError("source page unavailable")
-
-        state = {"tracking": 9}
-        with patch.object(Reader, "read", interrupted):
-            r = self._run_inline([], state)
-        self.assertEqual((r["status"], state["tracking"]), ("transientFailure", 9))
-        self.assertEqual(r["errors"][0]["kind"], "reader_failed")
-
-    def _checkpoint_source(self, seq):
-        self.ixc.create_or_update_data_source_connection(SearchIndexerDataSourceConnection(
-            name="ds", type="fabricInline", fabric_records=[{"cid": str(seq), "seq": seq}],
-            data_change_detection_policy=HighWaterMarkChangeDetectionPolicy(high_water_mark_column_name="seq")))
-
-    def _checkpoint_indexer(self):
-        self._checkpoint_source(9)
-        self.ixc.create_indexer(SearchIndexer(name="ix", target_index_name="chunks", data_source_name="ds"))
-        self.ixc.run_indexer("ix")
-
-    def test_checkpoint_commit_requires_exact_visible_etag(self):
-        self._checkpoint_indexer()
-        self._checkpoint_source(11)
-        mgmt, query = self.conn.mgmt, self.conn.query
-        writes = []
-
-        def hidden(csl, *args, **kwargs):
-            if 'kind = "indexerState"' in csl:
-                writes.append(csl)
-                return [[]]  # acknowledgement without visibility
-            return mgmt(csl, *args, **kwargs)
-
-        self.conn.mgmt = hidden
-        with self.assertRaisesRegex(RuntimeError, "checkpoint.*indeterminate"):
-            self.ixc.run_indexer("ix")
-        self.assertIn("11", self.engine.docs)
-        fresh = SearchIndexerClient("https://x.kusto.fabric.microsoft.com", None, fabric_connection=self.conn)
-        self.assertEqual(fresh._state("ix")["tracking"], 9)
-        with self.assertRaisesRegex(RuntimeError, "checkpoint.*indeterminate"):
-            self.ixc.reset_indexer("ix")
-
-        def wrong_etag(csl, *args, **kwargs):
-            rows = query(csl, *args, **kwargs)
-            if 'kind == "indexerState"' in csl:
-                for row in rows[0]:
-                    row["etag"] = '"another-commit"'
-            return rows
-
-        self.conn.query, self.conn.mgmt = wrong_etag, mgmt
-        fresh._client_factory = lambda _: self.client
-        with self.assertRaisesRegex(RuntimeError, "checkpoint.*indeterminate"):
-            fresh.reset_indexer("ix")
-        self.assertEqual(len(writes), 1)
-
-    def test_checkpoint_recovers_exact_write_after_lost_reply(self):
-        self._checkpoint_indexer()
-        self._checkpoint_source(11)
-        mgmt = self.conn.mgmt
-
-        def lost_reply(csl, *args, **kwargs):
-            result = mgmt(csl, *args, **kwargs)
-            if 'kind = "indexerState"' in csl:
-                raise OSError("reply lost")
-            return result
-
-        self.conn.mgmt = lost_reply
-        self.ixc.run_indexer("ix")
-        self.assertEqual(self.ixc._state("ix")["tracking"], 11)
-
-    def test_legacy_checkpoint_is_reread_and_source_change_requires_reset(self):
-        self._checkpoint_indexer()
-        self.ixc._reg.put("indexerState", "ix", {"tracking": 99})
-        self._checkpoint_source(11)
-        self.ixc.run_indexer("ix")
-        self.assertIn("11", self.engine.docs)
-        self.ixc.create_or_update_data_source_connection(SearchIndexerDataSourceConnection(
-            name="ds", type="fabricInline", fabric_records=[{"cid": "other", "rev": 1}],
-            data_change_detection_policy=HighWaterMarkChangeDetectionPolicy(high_water_mark_column_name="rev")))
-        with self.assertRaisesRegex(RuntimeError, "binding changed"):
-            self.ixc.run_indexer("ix")
-        self.ixc.reset_indexer("ix")
-        self.ixc.run_indexer("ix")
-        self.assertIn("other", self.engine.docs)
-
-    def test_high_water_mark_uses_exact_numeric_order(self):
-        state = {"tracking": -2}
-        r = self._run_inline([{"cid": "older", "seq": -3}, {"cid": "newer", "seq": -1}], state)
-        self.assertEqual((r["status"], state["tracking"], set(self.engine.docs)), ("success", -1, {"newer"}))
-
-    def test_checkpoint_binding_and_run_reset_fence(self):
-        self._checkpoint_indexer()
-        write = self.client.index_documents
-        self._checkpoint_source(11)
-
-        def during_run(batch):
-            with self.assertRaisesRegex(RuntimeError, "already running"):
-                self.ixc.reset_indexer("ix")
-            return write(batch)
-
-        self.client.index_documents = during_run
-        self.ixc.run_indexer("ix")
-        self.assertEqual(self.ixc._state("ix")["tracking"], 11)
-        self.client._rt.engine = LocalEngine(self.engine.index)
-        with self.assertRaisesRegex(RuntimeError, "binding changed"):
-            self.ixc.run_indexer("ix")
-        self.ixc.reset_indexer("ix")
-        self.ixc.run_indexer("ix")
-        self.assertIn("11", self.client._rt.engine.docs)
-
-    def test_unsupported_pipeline_target_cannot_run_or_reset(self):
-        self._checkpoint_indexer()
-        self.client._rt.engine = object()
-        n = len(self.conn.cmds)
-        with SearchIndexerClient("memory://", None, fabric_connection=self.conn,
-                                                       fabric_search_client_factory=lambda _: self.client) as c:
-            for op in (c.run_indexer, c.reset_indexer):
-                with self.assertRaises(NotImplementedError):
-                    op("ix")
-        self.assertEqual(len(self.conn.cmds), n)
-
-
-    def test_direct_eventhouse_projection_is_rejected_before_parent_writes(self):
-        from fabric_search._engines.engine import EventhouseEngine
-        self._checkpoint_indexer()
-        other = SearchClient("memory://", "other", None, fabric_engine=EventhouseEngine(self.conn))
-        self.ixc._client_factory = lambda name: other if name == "other" else self.client
-        self.skillset.index_projection.selectors[0].target_index_name = "other"
-        self.ixc.create_or_update_skillset(self.skillset)
-        self.ixc.create_or_update_indexer(SearchIndexer(
-            name="ix", target_index_name="chunks", data_source_name="ds", skillset_name="ss"))
-        self._checkpoint_source(11)
-        for op in (self.ixc.run_indexer, self.ixc.reset_indexer):
-            with self.assertRaises(NotImplementedError):
-                op("ix")
-        self.assertNotIn("11", self.engine.docs)
-        self.assertEqual(self.ixc._state("ix")["tracking"], 9)
-
-    def test_final_flush_exception_counts_source_rows_not_chunks(self):
-        state = {"tracking": 1}
-        rows = [{"cid": "p", "body": "Chunk text with enough words. " * 6, "seq": 2}]
-        write = self.client.index_documents
-
-        def interrupted(batch):
-            self.assertGreater(len(batch.actions), 1)
-            write(type(batch)(batch.actions[:1]))
-            raise RuntimeError("batch response lost")
-
-        self.client.index_documents = interrupted
-        r = self._run_inline(rows, state, skillset=self.skillset)
-        self.assertEqual((r["status"], r["item_count"], r["failed_item_count"]), ("transientFailure", 1, 1))
-        self.assertEqual({e["kind"] for e in r["errors"]}, {"write_unconfirmed"})
-        self.assertEqual(state["tracking"], 1)
-
-    def test_unconfirmed_projection_delete_keeps_checkpoint_for_replay(self):
-        state = {"tracking": 1}
-        self.client.upload_documents([{"cid": "obsolete", "parent": "p"}])
-        delete = self.client.delete_documents
-        self.client.delete_documents = lambda _: []
-        rows = [{"cid": "p", "body": "Short now.", "seq": 2}]
-        r = self._run_inline(rows, state, skillset=self.skillset)
-        self.assertEqual((r["status"], r["failed_item_count"], state["tracking"]), ("transientFailure", 1, 1))
-        self.assertEqual(r["errors"][0]["key"], "obsolete")
-
-        self.client.delete_documents = delete
-        r = self._run_inline(rows, state, skillset=self.skillset)
-        self.assertEqual((r["status"], state["tracking"]), ("success", 2))
-        self.assertNotIn("obsolete", self.engine.docs)
-
-    def test_inline_source_incremental_projection_and_soft_delete(self):
-        rows = [{"key": f"k{i}", "title": f"Doc {i}", "body": "First sentence here. " * 6 + f"Number {i}.",
-                 "updated": f"2026-01-0{i + 1}T00:00:00Z", "deleted": "false"} for i in range(3)]
-        ds = SearchIndexerDataSourceConnection(
-            name="ds", type="fabricInline", fabric_records=rows,
-            data_change_detection_policy=HighWaterMarkChangeDetectionPolicy(high_water_mark_column_name="updated"),
-            data_deletion_detection_policy=SoftDeleteColumnDeletionDetectionPolicy(
-                soft_delete_column_name="deleted", soft_delete_marker_value="true"))
-        self.ixc.create_data_source_connection(ds)
-        self.ixc.create_skillset(self.skillset)
-        self.ixc.create_indexer(SearchIndexer(name="ix", target_index_name="chunks", data_source_name="ds",
-                                              skillset_name="ss", field_mappings=[FieldMapping(
-                                                  source_field_name="key", target_field_name="cid")]))
-        self.assertIsNone(self.ixc.run_indexer("ix"))
-        st = self.ixc.get_indexer_status("ix").last_result
-        self.assertEqual((st.status, st.item_count, st.failed_item_count), ("success", 3, 0))
-        n1 = len(self.engine.docs)
-        self.assertGreater(n1, 3)                                         # several chunks per parent
-        self.assertTrue(all(d["parent"] in ("k0", "k1", "k2") for d in self.engine.docs.values()))
-        self.assertEqual(st.final_tracking_state, "2026-01-03T00:00:00Z")
-        # incremental: nothing changed -> nothing re-embedded
-        before = len(self.embeds)
-        self.ixc.run_indexer("ix")
-        self.assertEqual(len(self.embeds), before)
-        # k1 shrinks (stale chunks removed) and k2 is soft-deleted
-        rows[1].update(body="Short now.", updated="2026-02-01T00:00:00Z")
-        rows[2].update(deleted="true", updated="2026-02-02T00:00:00Z")
-        ds.fabric_records = rows
-        self.ixc.create_or_update_data_source_connection(ds)
-        self.ixc.run_indexer("ix")
-        parents = [d["parent"] for d in self.engine.docs.values()]
-        self.assertEqual(parents.count("k1"), 1)
-        self.assertNotIn("k2", parents)
-        self.assertEqual(len(self.ixc.get_indexer_status("ix").execution_history), 3)
-        self.ixc.reset_indexer("ix")
-        self.ixc.run_indexer("ix")
-        self.assertGreater(len(self.embeds), before)                      # reset: everything re-read
-
-    def test_onelake_files_reader(self):
-        files = {"lh/Files/docs/a.html": b"<html><body><h1>Title</h1><p>Hello <b>world</b>. More text.</p></body></html>",
-                 "lh/Files/docs/b.docx": _docx("Word document text."),
-                 "lh/Files/docs/c.bin": b"\x00\x01"}
-
-        def transport(method, url, headers, body):
-            assert headers.get("Authorization", "").startswith("Bearer ")
-            if "resource=filesystem" in url:
-                paths = [{"name": n, "lastModified": "Sat, 19 Dec 2026 10:00:00 GMT", "contentLength": len(b)}
-                         for n, b in files.items()]
-                return Response(200, {}, json.dumps({"paths": paths}).encode())
-            name = url.split("/ws/", 1)[1]
-            return Response(200, {}, files[name])
-        ixc = SearchIndexerClient("https://x.kusto.fabric.microsoft.com", StaticTokenCredential("t"), fabric_connection=self.conn,
-                                  fabric_search_client_factory=lambda n: self.client, transport=transport)
-        ixc._http = __import__("fabric_search._http", fromlist=["HttpPipeline"]).HttpPipeline(transport=transport)
-        ixc.create_data_source_connection(SearchIndexerDataSourceConnection(
-            name="files", type="onelake", connection_string="workspace=ws;item=lh",
-            container=SearchIndexerDataContainer(name="docs")))
-        ixc.create_indexer(SearchIndexer(name="fx", target_index_name="chunks", data_source_name="files",
-                                         parameters={"configuration": {"fabric_file_last_modified_tracking": True}},
-                                         field_mappings=[FieldMapping(source_field_name="content", target_field_name="text"),
-                                                         FieldMapping(source_field_name="metadata_storage_name",
-                                                                      target_field_name="title")]))
-        ixc.run_indexer("fx")
-        st = ixc.get_indexer_status("fx").last_result
-        self.assertEqual(st.item_count, 2)
-        self.assertTrue(any("unsupported file type" in w for w in st.warnings))
-        texts = sorted(d["text"] for d in self.engine.docs.values())
-        self.assertTrue(any("Hello world" in t for t in texts))
-        self.assertTrue(any("Word document text." in t for t in texts))
-        ixc.run_indexer("fx")                                             # unchanged files are skipped
-        self.assertEqual(ixc.get_indexer_status("fx").last_result.item_count, 0)
-
-
-# ============================================================================ tier 3
 def fake_llm(messages, json_mode=False, stream=False):
     text = messages[-1]["content"]
     if "Rewrite the search query" in text:
@@ -1164,7 +348,7 @@ def fake_llm(messages, json_mode=False, stream=False):
 class TestSemanticAnswersRewritesSpellerImages(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.client, cls.eng = local(fabric_llm=None)
+        cls.client, cls.eng = local(chat_model=None)
 
     def test_captions_and_extractive_answers(self):
         r = self.client.search("rooftop pool wifi", query_type="semantic", semantic_configuration_name="sem",
@@ -1176,9 +360,9 @@ class TestSemanticAnswersRewritesSpellerImages(unittest.TestCase):
         self.assertTrue(ans and ans[0].key in self.eng.docs and "pool" in ans[0].text)
 
     def test_llm_answers_and_rewrites(self):
-        c, _ = local(fabric_llm=fake_llm)
+        c, _ = local(chat_model=fake_llm)
         r = c.search("hotel spa", query_type="semantic", query_answer="extractive", query_rewrites="generative|count-2",
-                     vector_queries=[VectorizableTextQuery(text="hotel spa", k_nearest_neighbors=20)], top=5)
+                     vector_queries=[VectorQuery(text="hotel spa", k_nearest_neighbors=20)], top=5)
         list(r)
         a = r.get_answers()[0]
         self.assertIn(a.text, " ".join([self.eng.docs[a.key]["name"], self.eng.docs[a.key]["description"]]) +
@@ -1203,108 +387,95 @@ class TestSemanticAnswersRewritesSpellerImages(unittest.TestCase):
         c, _ = local(hotel_index(profile="pimg"), transport=transport)
         from fabric_search.identity import wrap
         c._rt.vectorizer.cred = wrap(StaticTokenCredential("t"))
-        self.assertEqual(len(list(c.search(None, vector_queries=[VectorizableImageUrlQuery(url="https://x/a.png", k_nearest_neighbors=3)], top=3))), 3)
-        list(c.search(None, vector_queries=[VectorizableImageBinaryQuery(base64_image=base64.b64encode(b"img").decode(),
+        self.assertEqual(len(list(c.search(None, vector_queries=[VectorQuery(image_url="https://x/a.png", k_nearest_neighbors=3)], top=3))), 3)
+        list(c.search(None, vector_queries=[VectorQuery(image_base64=base64.b64encode(b"img").decode(),
                                                                          k_nearest_neighbors=3)], top=3))
         self.assertIn("retrieval:vectorizeImage", calls[0][0])
         self.assertEqual(calls[1][1], "application/octet-stream")
 
 
-class TestKnowledgeBasesAndMcp(unittest.TestCase):
+class TestKnowledgeBases(unittest.TestCase):
     def setUp(self):
-        from fabric_search.knowledgebases import (KnowledgeBase, KnowledgeSourceReference,
-                                                  SearchIndexKnowledgeSource, SearchIndexKnowledgeSourceParameters,
-                                                  WebKnowledgeSource, WebKnowledgeSourceParameters,
-                                                  RemoteSharePointKnowledgeSource)
+        from fabric_search.knowledgebases import KnowledgeBase, KnowledgeSource
         self.conn = FakeKusto()
         self.client, self.eng = local()
         self.conn.registry.append({"kind": "index", "name": "hotels", "definition": hotel_index().to_json(), "etag": "e",
                                    "deleted": False})
-        ic = SearchIndexClient("https://x.kusto.fabric.microsoft.com", None, fabric_connection=self.conn)
-        ic.create_or_update_knowledge_source(SearchIndexKnowledgeSource(
-            name="hotels-ks", description="hotel catalogue",
-            search_index_parameters=SearchIndexKnowledgeSourceParameters(search_index_name="hotels",
-                                                                         semantic_configuration_name="sem")))
-        ic.create_or_update_knowledge_source(WebKnowledgeSource(name="web", web_parameters=WebKnowledgeSourceParameters(
-            allowed_domains=["learn.microsoft.com"])))
-        ic.create_or_update_knowledge_source(RemoteSharePointKnowledgeSource(name="sp"))
-        ic.create_or_update_knowledge_base(KnowledgeBase(name="kb", knowledge_sources=[
-            KnowledgeSourceReference(name="hotels-ks"), KnowledgeSourceReference(name="web")],
-            answer_instructions="Be brief."))
-        ic.create_or_update_knowledge_base(KnowledgeBase(name="kbsp", knowledge_sources=[KnowledgeSourceReference(name="sp")]))
+        ic = SearchIndexClient("https://x.kusto.fabric.microsoft.com", None, _connection=self.conn)
+        for ks in (KnowledgeSource(name="hotels-ks", description="hotel catalogue", index_name="hotels",
+                                   semantic_configuration_name="sem"),
+                   KnowledgeSource(name="web", kind="web", allowed_domains=["learn.microsoft.com"]),
+                   KnowledgeSource(name="sp", kind="sharePoint")):
+            ic.create_or_update_knowledge_source(ks)
+        ic.create_or_update_knowledge_base(KnowledgeBase(name="kb", knowledge_sources=["hotels-ks", "web"],
+                                                         answer_instructions="Be brief."))
+        ic.create_or_update_knowledge_base(KnowledgeBase(name="kbsp", knowledge_sources=["sp"]))
         self.ic = ic
 
+    QUESTION = "Which hotels have wifi?"
+
     def kb(self, name="kb", **kw):
-        from fabric_search.knowledgebases import KnowledgeBaseRetrievalClient
+        from fabric_search.knowledgebases import KnowledgeBaseClient
         web = lambda q, top: [{"url": "https://learn.microsoft.com/fabric", "title": "Fabric", "content": "docs"},
                               {"url": "https://evil.example.com", "title": "x", "content": "y"}]
-        return KnowledgeBaseRetrievalClient("https://x.kusto.fabric.microsoft.com", name, None, fabric_connection=self.conn,
-                                            fabric_search_client_factory=lambda n: self.client, fabric_llm=fake_llm,
-                                            fabric_web_search=web, **kw)
+        return KnowledgeBaseClient("https://x.kusto.fabric.microsoft.com", name, None, _connection=self.conn,
+                                   search_client_factory=lambda n: self.client, chat_model=fake_llm, web_search=web, **kw)
 
-    def req(self, **kw):
-        from fabric_search.knowledgebases import (KnowledgeBaseMessage, KnowledgeBaseMessageTextContent,
-                                                  KnowledgeBaseRetrievalRequest)
-        return KnowledgeBaseRetrievalRequest(messages=[KnowledgeBaseMessage(role="user", content=[
-            KnowledgeBaseMessageTextContent(text="Which hotels have wifi?")])], **kw)
+    def test_definitions_round_trip(self):
+        self.assertEqual([s.name for s in self.ic.list_knowledge_sources()], ["hotels-ks", "web", "sp"])
+        self.assertEqual(self.ic.get_knowledge_base("kb").knowledge_sources, ["hotels-ks", "web"])
+        self.ic.delete_knowledge_base("kbsp")
+        self.assertEqual([b.name for b in self.ic.list_knowledge_bases()], ["kb"])
+        with self.assertRaises(ResourceNotFoundError):
+            self.kb("kbsp").retrieve(self.QUESTION)
 
     def test_planning_synthesis_and_web_filtering(self):
-        kb = self.kb()
-        out = kb.retrieve(self.req(retrieval_reasoning_effort="medium", output_mode="answerSynthesis"))
-        types = [a.type for a in out.activity]
-        self.assertEqual(types[0], "modelQueryPlanning")
-        self.assertIn("modelQueryPlanning", types[1:])                   # medium: follow-up round
-        self.assertEqual(types[-1], "modelAnswerSynthesis")
-        self.assertIn("[ref_id:0]", out.response[0].content[0].text)
-        webrefs = [r for r in out.references if r.type == "web"]
+        out = self.kb().retrieve(self.QUESTION, reasoning_effort="medium", output_mode="answerSynthesis")
+        types = [a["type"] for a in out.activity]
+        self.assertEqual(types[0], "planning")
+        self.assertIn("planning", types[1:])                             # medium: follow-up round
+        self.assertEqual(types[-1], "answer")
+        self.assertIn("[ref_id:0]", out.text)
+        webrefs = [r for r in out.references if r.kind == "web"]
         self.assertTrue(webrefs and all("learn.microsoft.com" in r.url for r in webrefs))
-        searched = {a.search for a in out.activity if a.type == "searchIndex"}
+        searched = {a["query"] for a in out.activity if a.get("kind") == "searchIndex"}
         self.assertTrue({"boutique hotel wifi", "hotel spa breakfast", "family beach resort"} <= searched)
 
     def test_streaming(self):
-        events = list(self.kb().retrieve_stream(self.req(retrieval_reasoning_effort="low", output_mode="answerSynthesis")))
-        kinds = [e["type"] for e in events]
-        self.assertEqual(kinds[:2], ["activity", "references"])
-        self.assertEqual(kinds[-1], "done")
-        self.assertEqual("".join(e["delta"] for e in events if e["type"] == "answer_delta"),
-                         "Boutique hotels offer free wifi [ref_id:0].")
+        events = list(self.kb().retrieve_stream([{"role": "user", "content": self.QUESTION}], reasoning_effort="low",
+                                                output_mode="answerSynthesis"))
+        self.assertEqual((events[0]["type"], events[-1]["type"]), ("references", "done"))
+        text = "".join(e["text"] for e in events if e["type"] == "text")
+        self.assertEqual(text, "Boutique hotels offer free wifi [ref_id:0].")
+        self.assertEqual(events[-1]["result"].text, text)
+
+    def test_filters_and_queries(self):
+        out = self.kb().retrieve(queries=["hotel wifi"], filters={"hotels-ks": "category eq 'Luxury'"})
+        rows = [r.source_data for r in out.references if r.source_name == "hotels-ks"]
+        self.assertTrue(rows and all(r["category"] == "Luxury" for r in rows))
+        for bad in (dict(filters={"other": "id eq 'x'"}), dict(user="x")):
+            with self.assertRaises((ValueError, TypeError)):
+                self.kb().retrieve(self.QUESTION, **bad)
+        with self.assertRaises(ValueError):
+            self.kb().retrieve([{"role": "assistant", "content": "hello"}])
 
     def test_remote_sharepoint_as_user(self):
+        from fabric_search._http import HttpPipeline
         seen = []
 
         def transport(method, url, headers, body):
             seen.append((url, headers["Authorization"]))
             return Response(200, {}, json.dumps({"value": [{"hitsContainers": [{"hits": [
-                {"hitId": "1", "rank": 1, "summary": "<c0>wifi</c0> policy", "resource": {"name": "Policy.docx",
-                                                                                          "webUrl": "https://contoso.sharepoint.com/p"}}]}]}]}).encode())
+                {"hitId": "1", "rank": 1, "summary": "<c0>wifi</c0> policy", "resource": {
+                    "name": "Policy.docx", "webUrl": "https://contoso.sharepoint.com/p"}}]}]}]}).encode())
         obo = OnBehalfOf("t", "app", credential_factory=lambda a: StaticTokenCredential("obo:" + a))
         kb = self.kb("kbsp", on_behalf_of=obo, transport=transport)
-        kb._http = __import__("fabric_search._http", fromlist=["HttpPipeline"]).HttpPipeline(transport=transport)
-        out = kb.retrieve(self.req(), query_source_authorization="user-token")
-        self.assertEqual(seen[0][0], "https://graph.microsoft.com/v1.0/search/query")
-        self.assertEqual(seen[0][1], "Bearer obo:user-token")
-        self.assertEqual(out.references[0].web_url, "https://contoso.sharepoint.com/p")
+        kb._http = HttpPipeline(transport=transport)
+        out = kb.retrieve(self.QUESTION, user_assertion="user-token")
+        self.assertEqual(seen[0], ("https://graph.microsoft.com/v1.0/search/query", "Bearer obo:user-token"))
+        self.assertEqual(out.references[0].url, "https://contoso.sharepoint.com/p")
         with self.assertRaises(ValueError):
-            kb.retrieve(self.req())                                       # no user token: refused
-
-    def test_indexed_onelake_source_generates_pipeline(self):
-        from fabric_search.knowledgebases import (IndexedOneLakeKnowledgeSource,
-                                                  IndexedOneLakeKnowledgeSourceParameters,
-                                                  KnowledgeSourceIngestionParameters)
-        conn = FakeKusto(lambda csl, p: (_ for _ in ()).throw(
-            HttpResponseError("Failed to resolve table 'lake-index'", status_code=400))
-                         if "getschema" in csl else None)
-        ic = SearchIndexClient("https://x.kusto.fabric.microsoft.com", None, fabric_connection=conn)
-        ks = ic.create_or_update_knowledge_source(IndexedOneLakeKnowledgeSource(
-            name="lake", indexed_one_lake_parameters=IndexedOneLakeKnowledgeSourceParameters(
-                fabric_workspace_id="ws", lakehouse_id="lh", target_path="policies",
-                ingestion_parameters=KnowledgeSourceIngestionParameters(embedding_model=AzureOpenAIVectorizerParameters(
-                    resource_url="https://x.openai.azure.com", deployment_name="emb", dimensions=DIM)))))
-        self.assertEqual(ks.fabric_generated["indexer"], "lake-indexer")
-        kinds = {(r["kind"], r["name"]) for r in conn.registry}
-        for k in [("index", "lake-index"), ("dataSource", "lake-datasource"), ("skillset", "lake-skillset"),
-                  ("indexer", "lake-indexer")]:
-            self.assertIn(k, kinds)
+            kb.retrieve(self.QUESTION)                                    # no user: refused
 
 
 # ============================================================================ tier 4
@@ -1313,7 +484,7 @@ USERS = {"tok-alice": (GUID.format(1), (GUID.format(10),)), "tok-bob": (GUID.for
 
 class TestPermissionsLabelsEncryption(unittest.TestCase):
     def secured(self, **kw):
-        idx = hotel_index(name="sec", permission_filter_option="enabled", fabric_sensitivity_label_field="label",
+        idx = hotel_index(name="sec", sensitivity_label_field="label",
                           extra_fields=[SimpleField(name="userIds", type="Collection(Edm.String)", filterable=True,
                                                     permission_filter="userIds"),
                                         SimpleField(name="groupIds", type="Collection(Edm.String)", filterable=True,
@@ -1325,11 +496,13 @@ class TestPermissionsLabelsEncryption(unittest.TestCase):
             d["userIds"] = [[GUID.format(1)], [GUID.format(2)], ["all"], []][i % 4]
             d["groupIds"] = [[], [], [], [GUID.format(10)]][i % 4]
             d["label"] = "secret" if i % 8 == 0 else None
-        labels = [FabricSensitivityLabel(label_id="secret", allowed_principals=[GUID.format(1)])]
-        return local(idx, docs, labels=labels, fabric_identity_resolver=lambda t: USERS[t], **kw)
+        labels = [SensitivityLabel(label_id="secret", allowed_principals=[GUID.format(1)])]
+        return local(idx, docs, labels=labels, identity_resolver=lambda t: USERS[t], **kw)
 
     def visible(self, c, tok=None, **kw):
-        return {r["id"] for r in c.search(None, top=100, select="id", query_source_authorization=tok, **kw)}
+        if tok:
+            kw["user_token"] = tok
+        return {r["id"] for r in c.search(None, top=100, select="id", **kw)}
 
     def test_trimming_by_user_group_all_and_labels(self):
         c, eng = self.secured()
@@ -1343,16 +516,16 @@ class TestPermissionsLabelsEncryption(unittest.TestCase):
             self.assertEqual(k in bob, can_bob, k)
             self.assertEqual(k in anon, owner == 2 and i % 8 != 0, k)    # no token: only 'all', strict mode
         with self.assertRaises(ResourceNotFoundError):
-            c.get_document("h0", query_source_authorization="tok-bob")
-        self.assertEqual(c.get_document("h0", query_source_authorization="tok-alice")["id"], "h0")
+            c.get_document("h0", user_token="tok-bob")
+        self.assertEqual(c.get_document("h0", user_token="tok-alice")["id"], "h0")
         with self.assertRaises(ClientAuthenticationError):
-            self.visible(c, x_ms_enable_elevated_read=True)
-        c2, _ = self.secured(fabric_allow_elevated_read=True)
-        self.assertEqual(len(self.visible(c2, x_ms_enable_elevated_read=True)), 40)
+            self.visible(c, elevated_read=True)
+        c2, _ = self.secured(allow_elevated_read=True)
+        self.assertEqual(len(self.visible(c2, elevated_read=True)), 40)
 
     def test_protected_paging_stays_on_iterator(self):
         c, _ = self.secured()
-        pager = c.search(None, query_source_authorization="tok-alice", top=3, fabric_page_size=1)
+        pager = c.search(None, user_token="tok-alice", top=3, page_size=1)
         pages = pager.by_page()
         self.assertEqual(len(list(next(pages))), 1)
         self.assertIsNone(pager.continuation_token)
@@ -1365,15 +538,17 @@ class TestPermissionsLabelsEncryption(unittest.TestCase):
         conn = FakeKusto()
         conn.registry.append({"kind": "index", "name": "sec", "definition": idx.to_json(), "etag": "e", "deleted": False})
         ec = SearchClient("https://x.kusto.fabric.microsoft.com", "sec", None, database="db",
-                          fabric_engine=EventhouseEngine(conn), fabric_identity_resolver=lambda t: USERS[t],
-                          fabric_sensitivity_labels=[FabricSensitivityLabel(label_id="secret", allowed_principals=["all"])])
-        list(ec.search(None, vector_queries=[VectorizedQuery(vector=[0.1] * DIM)], query_source_authorization="tok-alice"))
+                          engine=EventhouseEngine(conn), identity_resolver=lambda t: USERS[t],
+                          sensitivity_labels=[SensitivityLabel(label_id="secret", allowed_principals=["all"])])
+        list(ec.search(None, vector_queries=[VectorQuery(vector=[0.1] * DIM)], user_token="tok-alice"))
         csl = [q for q in conn.queries if "fvs_ranked" in q[0]][-1][0]
         self.assertIn(f'set_intersect(todynamic(userIds), dynamic(["{GUID.format(1)}", "{GUID.format(10)}", "all"]))', csl)
         self.assertIn('label in ("secret")', csl)
-        cmds = rls_commands(idx)
+        cmds = rls_commands(idx, [GUID.format(5)], [GUID.format(10)], GUID.format(99), index_tables=["sec_VecIndex_v1"])
         self.assertIn("current_principal_details()['ObjectId']", cmds[0])
-        self.assertIn("policy row_level_security enable", cmds[1])
+        self.assertIn(f"aadgroup={GUID.format(10)};{GUID.format(99)}", cmds[0])
+        self.assertIn("sec_VecIndex_v1 policy row_level_security enable", cmds[2])       # vectors close first
+        self.assertIn(".alter table sec policy row_level_security enable", cmds[3])
 
     def test_kql_bm25_average_length_over_trimmed_rows(self):
         c, _ = self.secured()
@@ -1381,9 +556,9 @@ class TestPermissionsLabelsEncryption(unittest.TestCase):
         conn = FakeKusto()
         conn.registry.append({"kind": "index", "name": "sec", "definition": idx.to_json(), "etag": "e", "deleted": False})
         ec = SearchClient("https://x.kusto.fabric.microsoft.com", "sec", None, database="db",
-                          fabric_engine=EventhouseEngine(conn), fabric_identity_resolver=lambda t: USERS[t],
-                          fabric_sensitivity_labels=[FabricSensitivityLabel(label_id="secret", allowed_principals=["all"])])
-        list(ec.search("hotel wifi", query_source_authorization="tok-alice"))
+                          engine=EventhouseEngine(conn), identity_resolver=lambda t: USERS[t],
+                          sensitivity_labels=[SensitivityLabel(label_id="secret", allowed_principals=["all"])])
+        list(ec.search("hotel wifi", user_token="tok-alice"))
         csl = [q for q in conn.queries if "fvs_ranked" in q[0]][-1][0]
         stats = [l for l in csl.splitlines() if "_stats = " in l][0]
         self.assertIn("set_intersect", stats)
@@ -1395,7 +570,7 @@ class TestPermissionsLabelsEncryption(unittest.TestCase):
 
     def test_graph_identity_resolution_with_obo(self):
         from fabric_search._http import HttpPipeline
-        from fabric_search._security.permissions import IdentityResolver
+        from fabric_search._security.permissions import IdentityResolver, ReadPolicy
         calls = []
 
         def transport(method, url, headers, body):
@@ -1405,8 +580,10 @@ class TestPermissionsLabelsEncryption(unittest.TestCase):
             return Response(200, {}, json.dumps({"value": [GUID.format(70), GUID.format(71)]}).encode())
         obo = OnBehalfOf("t", "app", credential_factory=lambda a: StaticTokenCredential("graph:" + a))
         r = IdentityResolver(HttpPipeline(transport=transport), obo)
-        self.assertEqual(r.resolve("u1"), (GUID.format(7), (GUID.format(70), GUID.format(71))))
-        r.resolve("u1")
+        policy = ReadPolicy(kind="user_assertion", user="u1")
+        for _ in range(2):
+            self.assertEqual(r.principals(policy, True, None, hotel_index()),
+                             (GUID.format(7), GUID.format(70), GUID.format(71)))
         self.assertEqual(len(calls), 2)                                  # cached per token
         self.assertTrue(all(h == "Bearer graph:u1" for _, _, h in calls))
 
@@ -1425,7 +602,7 @@ class TestPermissionsLabelsEncryption(unittest.TestCase):
             def unwrap(self, w):
                 self.calls.append("unwrap")
                 return bytes(a ^ b for a, b in zip(base64.b64decode(w["value"]), self.kek))
-        idx = hotel_index(name="enc", encryption_key=SearchResourceEncryptionKey(key_name="k", vault_uri="https://kv.vault.azure.net"),
+        idx = hotel_index(name="enc", encryption_key=EncryptionKey(key_name="k", vault_url="https://kv.vault.azure.net"),
                           extra_fields=[SimpleField(name="secret_note", type="Edm.String")])
         docs = hotel_docs(10)
         for d in docs:
@@ -1441,7 +618,7 @@ class TestPermissionsLabelsEncryption(unittest.TestCase):
             eng.cipher(idx).decrypt_doc({"secret_note": stored}, key="h4")
         self.assertEqual(w.calls.count("wrap"), 1)
         self.assertGreaterEqual(w.calls.count("unwrap"), len(docs))
-        cmds = create_commands(idx, table_exists=False)
+        cmds = create_commands(idx, None)
         self.assertIn("secret_note:string", cmds[0])
 
 

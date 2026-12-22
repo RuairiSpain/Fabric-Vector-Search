@@ -9,14 +9,14 @@ from typing import Optional
 SUPPORTED_METRICS = ("cosine", "euclidean")
 EFFORT_LEVELS = ("fast", "balanced", "accurate")
 
-# Build effort ~ AI Search efConstruction: more training work, better clusters, slower build.
+# Build effort (efConstruction in HNSW): more training work, better clusters, slower build.
 BUILD_EFFORT_PRESETS = {
     #            e-means passes  sample rows per list  passes when warm-starting a re-index
     "fast":     {"nepochs": 2.0, "max_points_per_centroid": 64,  "warm_start_nepochs": 2.0},
     "balanced": {"nepochs": 5.0, "max_points_per_centroid": 256, "warm_start_nepochs": 3.0},
     "accurate": {"nepochs": 8.0, "max_points_per_centroid": 512, "warm_start_nepochs": 5.0},
 }
-# Search effort ~ AI Search efSearch: the recall target nprobe is tuned to, and its ceiling.
+# Search effort (efSearch in HNSW): the recall target nprobe is tuned to, and its ceiling.
 SEARCH_EFFORT_PRESETS = {
     "fast":     {"target_recall": 0.90, "nprobe_max": 32},
     "balanced": {"target_recall": 0.95, "nprobe_max": 128},
@@ -51,7 +51,7 @@ class IndexConfig:
     nlist_min: int = 16
     nlist_max: int = 65536
     nprobe: Optional[int] = None
-    # effort presets (like AI Search efConstruction / efSearch)
+    # effort presets 
     build_effort: str = "balanced"     # fast | balanced | accurate
     search_effort: str = "balanced"    # fast | balanced | accurate
     nprobe_max: Optional[int] = None   # preset: 32 / 128 / 512

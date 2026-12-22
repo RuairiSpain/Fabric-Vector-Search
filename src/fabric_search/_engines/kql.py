@@ -593,10 +593,6 @@ def data_key_record_query(kind: str, name: str) -> str:
     return _registry_exact_latest(f"kind == {s(kind)} and name == {s(name)}")
 
 
-def registry_checkpoint_query(name: str) -> str:
-    return _registry_exact_latest(f"kind == {s('indexerState')} and name == {s(name)}")
-
-
 def data_key_versions_query(index_name: str) -> str:
     """Visible rows only; never derive the expected rewrap inventory from this query."""
     namespace = s(f"{index_name}/")

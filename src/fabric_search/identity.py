@@ -1,22 +1,17 @@
-"""Credentials: managed identity, service principal, on-behalf-of (OBO) and friends.
+"""Credentials for the clients, and the identity of the person a request is for.
 
-Every client takes `credential=` exactly like the Azure AI Search SDK. Anything with
-`get_token(*scopes) -> AccessToken(token, expires_on)` works, so all azure-identity
-credentials plug in unchanged:
+Any object with get_token(*scopes) -> AccessToken(token, expires_on) is a credential, so everything in
+azure-identity works: ManagedIdentityCredential, DefaultAzureCredential, ClientSecretCredential, ...
+FabricNotebookCredential signs in with the identity of a Fabric notebook.
 
-    from azure.identity import ManagedIdentityCredential, ClientSecretCredential, DefaultAzureCredential
+A search can run in two ways for a user:
 
-The helpers below only save imports and add the two things the AI Search SDK does not
-need but Fabric does:
+    client.search(q, user_id=object_id)      as the application or agent; the SDK filters by the permission fields
+    client.search(q, user_token=token)       as the user, with an Eventhouse token that your app already has
+    client.search(q, user_assertion=token)   as the user; OnBehalfOf exchanges the token your API received
 
-* `FabricNotebookCredential`   - token from notebookutils inside a Fabric notebook.
-* `OnBehalfOf`                 - exchanges an end user's token for an Eventhouse token, so
-                                 the query runs AS THE USER and Eventhouse row-level security
-                                 policies apply (the plumbing for RLS; trimming logic is tier 4).
-
-Tokens are cached per scope and refreshed 5 minutes before they expire, so a hot search
-path never waits on Entra ID.
-"""
+When a user argument is given but empty, the read is refused; it never falls back to the application.
+Tokens are cached per scope and refreshed 5 minutes before they expire."""
 from __future__ import annotations
 
 import hashlib
@@ -40,9 +35,8 @@ REFRESH_MARGIN_SECONDS = 300
 
 
 class AzureKeyCredential:
-    """API key. Fabric itself has no API keys: this is only for `endpoint=` mode, when the
-    SDK talks to your own hosted search endpoint (an Azure Function or Container App that
-    you protect with a key). Same name and shape as azure.core.credentials.AzureKeyCredential."""
+    """An Azure OpenAI key, for in-memory clients (SearchClient.from_documents). Eventhouse accepts Entra ID
+    tokens only. Same name and shape as azure.core.credentials.AzureKeyCredential."""
 
     def __init__(self, key: str):
         if not key:
@@ -130,23 +124,16 @@ def default_credential(**kwargs):
 
 
 class OnBehalfOf:
-    """On-behalf-of flow for user-context queries (the plumbing for row-level security).
+    """Runs queries as the signed-in user. Your API receives an access token for itself; pass it as
+    user_assertion=. It is exchanged once per user (cached until it expires) for an Eventhouse token.
 
-    Your API receives the signed-in user's access token (audience = your API). Pass it to
-    search(..., query_source_authorization=user_token) - the same keyword the Azure AI
-    Search SDK uses for permission-filtered queries. The SDK exchanges it once per user
-    (cached until expiry) for an Eventhouse token and runs the query as that user, so
-    Eventhouse row-level security policies and table permissions apply.
+        obo = OnBehalfOf(tenant_id, api_client_id, client_certificate_path="api.pem")
+        client = SearchClient(endpoint, "docs", ManagedIdentityCredential(), database="db", on_behalf_of=obo)
+        client.search("contract terms", user_assertion=request.headers["Authorization"][7:])
 
-        obo = OnBehalfOf(tenant_id, api_client_id, client_secret=...)   # or client_certificate_path=
-        client = SearchClient(endpoint, "docs", credential=ManagedIdentityCredential(), on_behalf_of=obo)
-        client.search("contract terms", query_source_authorization=request.headers["Authorization"][7:])
-
-    Requirements: your API's app registration has the Kusto / Azure Data Explorer delegated
-    permission (user_impersonation) with admin consent, and users have viewer rights on
-    the KQL database. Direct Eventhouse clients configured for OBO reject missing assertions;
-    use a separately configured service-identity client for maintenance.
-    """
+    The app registration of the API needs the delegated permission user_impersonation of Azure Data Explorer
+    with admin consent, and the users need to be viewers of the KQL database. credential_factory: your own
+    exchange, fn(user_assertion) -> credential."""
 
     def __init__(self, tenant_id: str, client_id: str, client_secret: Optional[str] = None,
                  client_certificate_path: Optional[str] = None, client_assertion_func: Optional[Callable[[], str]] = None,
@@ -166,7 +153,8 @@ class OnBehalfOf:
         ai = _identity()
         kw = {"user_assertion": assertion}
         if self._cert:
-            kw["client_certificate"] = self._cert
+            with open(self._cert, "rb") as fh:          # PEM or PKCS12, with the private key
+                kw["client_certificate"] = fh.read()
         elif self._assert:
             kw["client_assertion_func"] = self._assert
         elif self._secret:

@@ -331,6 +331,7 @@ class EventhouseStore(VectorStore):
         for c in kql.version_table_commands(self.names, version, partitioned=self.partition_by_cluster)[2:]:
             self.cmd(c)
         self._key_cache[int(version)] = self.partition_by_cluster
+        self._protect(tables)
         try:
             pol = self.cmd_rows(kql.retention_policy_command(self.names))
             policy = pol[0].get("Policy") if pol else None
@@ -338,6 +339,16 @@ class EventhouseStore(VectorStore):
             policy = None
         for c in kql.copy_retention_commands(self.names, version, policy):
             self.cmd(c)
+
+    def _protect(self, tables) -> None:
+        """When the source table has the SDK's row-level security, close the new index tables before any
+        vector is written to them."""
+        from ..._security.permissions import rls_functions, rls_policy_command
+        fn = rls_functions(self.names.source_table)[1]
+        if not self.cmd_rows(f".show functions | where Name == {kql.s(fn)} | project Name"):
+            return
+        for t in tables:
+            self.cmd(rls_policy_command(t, fn))
 
     def write_centroids(self, version: int, centroids: np.ndarray) -> None:
         import pandas as pd

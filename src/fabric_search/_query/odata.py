@@ -1,8 +1,7 @@
-"""Full Azure AI Search OData $filter language for the SDK (tier 2: complex fields and
-per-query filters build on it).
+"""The OData filter language of filter=.
 
-Supported, with the AI Search semantics:
-    comparisons      eq ne gt ge lt le          (strings are case-sensitive, like AI Search)
+Supported:
+    comparisons      eq ne gt ge lt le          (strings are case-sensitive)
     logic            and or not ( )
     paths            address/city               (complex fields, any depth)
     lambdas          tags/any(), tags/any(t: t eq 'x'), rooms/all(r: r/rate lt 100 and r/smoking eq false)
@@ -428,7 +427,7 @@ def resolve(index, parts: Sequence[str], scope: Optional[Dict[str, Any]] = None)
 
 
 def check(node: Optional[Node], index, allow: Callable[[Any], bool] = lambda f: bool(f.filterable)) -> None:
-    """Every path must exist; leaves must be filterable (AI Search rule)."""
+    """Every path must exist; leaves must be filterable ."""
     if node is None:
         return
 

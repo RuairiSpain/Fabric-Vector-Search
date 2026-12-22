@@ -18,9 +18,10 @@ from fabric_search._query.fusion import rrf
 from fabric_search._query.lucene import compile_query
 from fabric_search._search_client import SearchClient
 from fabric_search.exceptions import FeatureNotSupportedError
-from fabric_search.indexes.models import (HnswAlgorithmConfiguration, HnswParameters, SearchableField, SearchField,
-                                          SearchIndex, SimpleField, VectorSearch, VectorSearchProfile, ComplexField)
-from fabric_search.models import VectorizedQuery
+from fabric_search.indexes.models import (ComplexField, SearchableField, SearchDefaults, SearchIndex,
+                                          SemanticConfiguration, SimpleField, VectorField,
+                                          VectorSearchProfile)
+from fabric_search.models import VectorQuery
 
 DIM = 16
 
@@ -30,10 +31,8 @@ def make_index(metric="cosine", dims=DIM, extra=()):
         SimpleField(name="id", type="Edm.String", key=True, filterable=True),
         SearchableField(name="content"),
         SimpleField(name="year", type="Edm.Int32", filterable=True, sortable=True),
-        SearchField(name="embedding", type="Collection(Edm.Single)", searchable=True, vector_search_dimensions=dims,
-                    vector_search_profile_name="p"), *extra],
-        vector_search=VectorSearch(profiles=[VectorSearchProfile(name="p", algorithm_configuration_name="a")],
-                                   algorithms=[HnswAlgorithmConfiguration(name="a", parameters=HnswParameters(metric=metric))]))
+        VectorField(name="embedding", dimensions=dims, profile="p"), *extra],
+        vector_profiles=[VectorSearchProfile(name="p", metric=metric)])
 
 
 class TestSparkFilters(unittest.TestCase):
@@ -116,9 +115,9 @@ class TestSparkEngine(unittest.TestCase):
     def test_dimension_change_is_reported_before_a_job_runs(self):
         e, store = self.engine()
         store.read_state.return_value = SimpleNamespace(dim=8, index_version=1, nlist=8, nprobe=2)
-        c = SearchClient("https://x.kusto.fabric.microsoft.com", "docs", None, fabric_engine=e)
+        c = SearchClient("https://x.kusto.fabric.microsoft.com", "docs", None, engine=e)
         with self.assertRaisesRegex(ValueError, "16 dimensions, the active index has 8"):
-            list(c.search(vector_queries=[VectorizedQuery(vector=[1.0] * DIM, k_nearest_neighbors=3)]))
+            list(c.search(vector_queries=[VectorQuery(vector=[1.0] * DIM, k_nearest_neighbors=3)]))
         store.search_candidates.assert_not_called()
 
     def test_probes_more_lists_until_the_filter_leaves_enough_rows(self):
@@ -141,7 +140,7 @@ class TestSparkEngine(unittest.TestCase):
 
     def test_unsupported_requests_are_named(self):
         e, _ = self.engine()
-        c = SearchClient("https://x.kusto.fabric.microsoft.com", "docs", None, fabric_engine=e)
+        c = SearchClient("https://x.kusto.fabric.microsoft.com", "docs", None, engine=e)
         with self.assertRaisesRegex(FeatureNotSupportedError, "writing documents"):
             c.upload_documents([{"id": "1"}])
         for text, name in (("wor*", "prefix"), ("wrd~", "fuzzy"), ("/w.*d/", "regex")):
@@ -176,7 +175,7 @@ class TestEvaluation(unittest.TestCase):
         docs = [{"id": f"d{i}", "content": f"text {i} {'zyx77' if i == 123 else ''}", "year": 2000 + i % 20,
                  "embedding": cls.x[i].tolist()} for i in range(3000)]
         cls.client = SearchClient("https://x.kusto.fabric.microsoft.com", "docs", None,
-                                  fabric_engine=LocalEngine(make_index(), docs, nlist=32, nprobe=8))
+                                  engine=LocalEngine(make_index(), docs, nlist=32, nprobe=8))
 
     def test_filtered_recall(self):
         rows = filtered_recall(self.client, self.x[:10], [None, "year lt 2010"], k=5)
@@ -190,6 +189,23 @@ class TestEvaluation(unittest.TestCase):
         rows = relevance_report(self.client, [{"text": "zyx77", "vector": self.x[123].tolist(), "relevant": ["d123"]}], k=5)
         self.assertEqual({r["retrieval"]: r["mrr"] for r in rows}, {"vector": 1.0, "keyword": 1.0, "hybrid": 1.0})
         self.assertEqual(ranking_metrics(["a", "b"], ["b"], 2)["mrr"], .5)
+
+    def test_report_ignores_search_defaults(self):
+        """The keyword row stays a keyword search on an index whose default is hybrid with semantic ranking."""
+        index = SearchIndex(name="chunks", fields=[
+            SimpleField(name="id", type="Edm.String", key=True), SearchableField(name="text"),
+            SimpleField(name="row", type="Edm.Int64", filterable=True), VectorField(name="vector", dimensions=2)],
+            vector_profiles=[VectorSearchProfile()],
+            semantic_configurations=[SemanticConfiguration(content_fields=["text"])],
+            search_defaults=SearchDefaults(mode="hybrid", semantic=True, group_by="row"))
+        client = SearchClient.from_documents(index, [
+            {"id": "1-a", "text": "apple pie", "row": 1, "vector": [0., 1.]},
+            {"id": "1-b", "text": "apple cake", "row": 1, "vector": [0., 1.]},
+            {"id": "2-a", "text": "pear", "row": 2, "vector": [1., 0.]}],
+            vectorizer=Mock(side_effect=AssertionError("the question was embedded")))
+        rows = relevance_report(client, [{"text": "apple", "vector": [1., 0.], "relevant": [1]}], k=1)
+        self.assertEqual({r["retrieval"]: r["recall"] for r in rows if r["retrieval"] != "hybrid"},
+                         {"vector": 0.0, "keyword": 1.0})
 
 
 if __name__ == "__main__":

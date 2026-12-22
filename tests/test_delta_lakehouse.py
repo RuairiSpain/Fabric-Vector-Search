@@ -42,10 +42,10 @@ class TestDeltaRsLocal(unittest.TestCase):
     def _mgr(self, codec="bfloat16"):
         from fabric_search._indexing import IndexConfig, ReindexPolicy
         from fabric_search._indexing.manager import VectorIndexManager
-        from fabric_search._indexing.stores.delta_config import PerfConfig
+        from fabric_search._indexing.stores.delta_config import DeltaStoreConfig
         from fabric_search._indexing.stores.delta_lakehouse import DeltaLakehouseStore
         from fabric_search._indexing.stores.tableio import DeltaRsIO
-        st = DeltaLakehouseStore(self.dir, "docs", io=DeltaRsIO(), perf=PerfConfig(vector_codec=codec, batch_rows=1500),
+        st = DeltaLakehouseStore(self.dir, "docs", io=DeltaRsIO(), config=DeltaStoreConfig(vector_codec=codec, batch_rows=1500),
                                 writer_coordinator=lambda _: self.writer_lock)
         cfg = IndexConfig(metric="cosine", nlist=32, min_rows_for_index=100, backend="builtin_emeans",
                           validation_queries=40)

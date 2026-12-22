@@ -78,7 +78,7 @@ class _LRU:
 
 
 class QueryVectorizer:
-    """Turns VectorizableTextQuery text into a vector with the vectorizer from the index."""
+    """Turns query text into a vector with the vectorizer from the index."""
 
     def __init__(self, pipeline: HttpPipeline, credential, cache_size: int = 2048,
                  override: Optional[Callable[[str, object], Sequence[float]]] = None,
@@ -89,20 +89,19 @@ class QueryVectorizer:
 
     def _remote_target(self, vectorizer):
         if vectorizer is not None:
-            if vectorizer.kind == "aml":
-                p = vectorizer.aml_parameters
-                resource = AML_AUDIENCE if p.resource_id is None else p.resource_id
-                url = p.scoring_uri
-                return url, vectorizer_target(url, resource, self._approved_destinations), {}
-            if vectorizer.kind == "customWebApi":
-                p = vectorizer.web_api_parameters
-                url = p.url
-                scope = vectorizer_target(url, p.auth_resource_id, self._approved_destinations)
-                h = custom_headers(p.http_headers, has_token=True)
-                if any(k.lower() in {"api-key", "x-api-key", "ocp-apim-subscription-key",
-                                     "x-ms-query-source-authorization"} for k in h):
-                    raise ValueError("vectorizer credentials cannot be configured in HTTP headers")
-                return url, scope, h
+            if vectorizer.kind == "azureML":
+                resource = AML_AUDIENCE if vectorizer.resource_id is None else vectorizer.resource_id
+                headers = None
+            elif vectorizer.kind == "webApi":
+                resource, headers = vectorizer.resource_id, vectorizer.http_headers
+            else:
+                return None
+            url = vectorizer.url
+            scope = vectorizer_target(url, resource, self._approved_destinations)
+            h = custom_headers(headers, has_token=True)
+            if any(k.lower() in ("api-key", "x-api-key", "ocp-apim-subscription-key") for k in h):
+                raise ValueError("vectorizer credentials cannot be configured in HTTP headers")
+            return url, scope, h
         return None
 
     def _remote_post(self, target, body):
@@ -116,22 +115,22 @@ class QueryVectorizer:
             if self.override_image is not None:
                 return
             if vectorizer is None:
-                raise ValueError("image queries need a multimodal vectorizer (AIServicesVisionVectorizer, "
-                                 "AzureMachineLearningVectorizer or a WebApiVectorizer) on the field's profile")
-            if vectorizer.kind not in ("aiServicesVision", "aml", "customWebApi"):
-                raise ValueError(f"vectorizer {vectorizer.vectorizer_name} ({vectorizer.kind}) does not embed images")
+                raise ValueError("image queries need a multimodal vectorizer (AIVisionVectorizer, "
+                                 "AzureMLVectorizer or WebApiVectorizer) on the field's vector profile")
+            if vectorizer.kind not in ("aiVision", "azureML", "webApi"):
+                raise ValueError(f"a {vectorizer.kind} vectorizer does not embed images")
         elif self.override is None:
             if vectorizer is None:
-                raise ValueError("VectorizableTextQuery needs a vectorizer on the field's vector search profile "
+                raise ValueError("a text vector query needs a vectorizer on the field's vector profile "
                                  "(or pass vectorizer= to the SearchClient)")
-            if vectorizer.kind not in ("azureOpenAI", "customWebApi", "aiServicesVision", "aml"):
+            if vectorizer.kind not in ("azureOpenAI", "webApi", "aiVision", "azureML"):
                 raise ValueError(f"unknown vectorizer kind {vectorizer.kind}")
         else:
             return
         if vectorizer.kind == "azureOpenAI":
-            check_cognitive_endpoint(vectorizer.parameters.resource_url)
-        elif vectorizer.kind == "aiServicesVision":
-            check_cognitive_endpoint(vectorizer.ai_services_vision_parameters.resource_uri)
+            check_cognitive_endpoint(vectorizer.endpoint)
+        elif vectorizer.kind == "aiVision":
+            check_cognitive_endpoint(vectorizer.endpoint)
         target = self._remote_target(vectorizer)
         if target is not None and target[1] is not None and not callable(getattr(self.cred, "token", None)):
             raise ValueError("an approved vectorizer audience requires an SDK token credential")
@@ -146,19 +145,19 @@ class QueryVectorizer:
         if self.override is not None:
             vec = list(self.override(text, vectorizer))
         elif vectorizer.kind == "azureOpenAI":
-            p = vectorizer.parameters
-            url = (f"{p.resource_url.rstrip('/')}/openai/deployments/{p.deployment_name}/embeddings"
+            p = vectorizer
+            url = (f"{p.endpoint.rstrip('/')}/openai/deployments/{p.deployment}/embeddings"
                    f"?api-version={p.api_version}")
             body = {"input": [text]}
             if p.dimensions:
                 body["dimensions"] = int(p.dimensions)
             r = self.http.send("POST", url, cognitive_headers(self.cred, url), json_body=body)
             vec = r.json()["data"][0]["embedding"]
-        elif vectorizer.kind == "customWebApi":
+        elif vectorizer.kind == "webApi":
             vec = self._webapi(target, {"text": text})
-        elif vectorizer.kind == "aiServicesVision":
+        elif vectorizer.kind == "aiVision":
             vec = self._vision(vectorizer, "vectorizeText", {"text": text})
-        elif vectorizer.kind == "aml":
+        elif vectorizer.kind == "azureML":
             vec = self._aml(target, {"texts": [text], "input_type": "search_query"})
         vec = [float(x) for x in vec]
         if cache:
@@ -166,7 +165,7 @@ class QueryVectorizer:
         return vec
 
 
-    # ---------------------------------------------------------------- multimodal (tier 3)
+    # ---------------------------------------------------------------- images
     def embed_image(self, vectorizer, url: Optional[str] = None, base64_image: Optional[str] = None,
                     *, cache=True) -> List[float]:
         if not url and not base64_image:
@@ -179,16 +178,16 @@ class QueryVectorizer:
             return hit
         if self.override_image is not None:
             vec = list(self.override_image(url, base64_image, vectorizer))
-        elif vectorizer.kind == "aiServicesVision":
+        elif vectorizer.kind == "aiVision":
             if url:
                 vec = self._vision(vectorizer, "vectorizeImage", {"url": url})
             else:
                 import base64
                 vec = self._vision(vectorizer, "vectorizeImage", base64.b64decode(base64_image), binary=True)
-        elif vectorizer.kind == "aml":
+        elif vectorizer.kind == "azureML":
             img = url or ("data:image/png;base64," + base64_image)
             vec = self._aml(target, {"images": [img], "input_type": "image"})
-        elif vectorizer.kind == "customWebApi":
+        elif vectorizer.kind == "webApi":
             vec = self._webapi(target, {"imageUrl": url} if url else {"imageBinary": {"data": base64_image}})
         vec = [float(x) for x in vec]
         if cache:
@@ -202,8 +201,8 @@ class QueryVectorizer:
         return result["values"][0]["data"]["vector"]
 
     def _vision(self, vectorizer, op: str, payload, binary: bool = False) -> List[float]:
-        p = vectorizer.ai_services_vision_parameters
-        url = (f"{p.resource_uri.rstrip('/')}/computervision/retrieval:{op}?api-version={p.api_version}"
+        p = vectorizer
+        url = (f"{p.endpoint.rstrip('/')}/computervision/retrieval:{op}?api-version={p.api_version}"
                f"&model-version={p.model_version}")
         h = cognitive_headers(self.cred, url)
         if binary:
@@ -308,7 +307,7 @@ class SemanticReranker:
     or with the reranker= passed to the client: a Reranker (FeatureReranker, OnnxCrossEncoder,
     CascadeReranker, CachedReranker) or any fn(query, [passages]) -> [scores].
 
-    Rerankers built from FabricRerankerParameters are built once per configuration and reused,
+    Rerankers built from RerankerOptions are built once per configuration and reused,
     so models load once and score caches persist across queries."""
 
     def __init__(self, pipeline: HttpPipeline, credential,
@@ -335,7 +334,7 @@ class SemanticReranker:
 
     def _chat(self, params, query: str, passages: List[str]) -> List[float]:
         text = "\n".join(f"[{i + 1}] {(d or '')[:self.max_chars]}" for i, d in enumerate(passages))
-        url = (f"{params.resource_url.rstrip('/')}/openai/deployments/{params.deployment_name}/chat/completions"
+        url = (f"{params.endpoint.rstrip('/')}/openai/deployments/{params.deployment}/chat/completions"
                f"?api-version={params.api_version}")
         body = {"messages": [{"role": "user", "content": _PROMPT.format(n=len(passages), query=query, passages=text)}],
                 "temperature": 0, "response_format": {"type": "json_object"}}
@@ -361,7 +360,7 @@ class SemanticReranker:
         return _Remote()
 
     def build(self, params):
-        """The reranker for a FabricRerankerParameters, built once and reused."""
+        """The reranker for a RerankerOptions, built once and reused."""
         from .rerank import from_parameters
         key = json.dumps(params.as_dict() if hasattr(params, "as_dict") else vars(params), sort_keys=True, default=str)
         with self._lock:
@@ -394,14 +393,14 @@ class SemanticReranker:
     def check_parameters(params):
         """Check a selected built-in reranker without credentials, transport, or model loading."""
         if params is None:
-            raise ValueError("query_type='semantic' needs fabric_reranker on the semantic configuration "
+            raise ValueError("query_type='semantic' needs a reranker on the semantic configuration "
                              "(or pass reranker= to the SearchClient)")
         from .rerank import FeatureReranker
-        from ..indexes.models import FabricRerankerParameters
+        from ..indexes.models import RerankerOptions
 
         def check(p, *, stage=False):
             kind = getattr(p, "kind", None)
-            if kind not in FabricRerankerParameters.KINDS:
+            if kind not in RerankerOptions.KINDS:
                 raise ValueError("unknown semantic reranker kind")
             if p.window is None or int(p.window) <= 0:
                 raise ValueError("window must be a positive number of passages")
@@ -410,9 +409,9 @@ class SemanticReranker:
             if p.cache_size is not None and p.cache_size < 0:
                 raise ValueError("reranker cache_size must be >= 0")
             if kind == "azureOpenAIChat":
-                if not (p.resource_url and p.deployment_name):
-                    raise ValueError("azureOpenAIChat reranker needs resource_url and deployment_name")
-                check_cognitive_endpoint(p.resource_url)
+                if not (p.endpoint and p.deployment):
+                    raise ValueError("azureOpenAIChat reranker needs endpoint and deployment")
+                check_cognitive_endpoint(p.endpoint)
             elif kind == "webApi":
                 if not p.url:
                     raise ValueError("webApi reranker needs url")
@@ -426,7 +425,7 @@ class SemanticReranker:
                 if stage:
                     raise ValueError("cascades cannot be nested")
                 if not p.stages:
-                    raise ValueError("cascade needs stages=[FabricRerankerParameters(...), ...]")
+                    raise ValueError("cascade needs stages=[RerankerOptions(...), ...]")
                 for child in p.stages:
                     check(child, stage=True)
                 windows = [int(child.window) for child in p.stages]

@@ -1,5 +1,4 @@
-"""Query-side text helpers with no NumPy dependency (kept identical to preview.text;
-a test asserts both tokenizers agree)."""
+"""The default tokenizer, in Python and as a KQL regex. Standard library only."""
 from __future__ import annotations
 
 import re

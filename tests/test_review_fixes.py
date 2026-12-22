@@ -1,8 +1,4 @@
-"""Tests for the security review fixes in the client SDK and the reference server.
-
-Run from experiments/search-preview:  python3 tests/test_review_fixes.py
-No network is used.
-"""
+"""Encryption keys, source predicates, labels and outbound checks. No network is used."""
 import json
 import os
 import unittest
@@ -16,11 +12,11 @@ from test_sdk_tiers import GUID, USERS, hotel_docs, hotel_index, local  # noqa: 
 from fabric_search import ResourceNotFoundError  # noqa: E402,F401
 from fabric_search._http import HttpPipeline, Response, check_secure  # noqa: E402
 from fabric_search.indexes._index_client import validate_index  # noqa: E402
-from fabric_search.indexes.models import FabricSensitivityLabel, SearchResourceEncryptionKey, SimpleField
+from fabric_search.indexes.models import SensitivityLabel, EncryptionKey, SimpleField
 
 
 def secured_index(**kw):
-    idx = hotel_index(name="sec", permission_filter_option="enabled", fabric_sensitivity_label_field="label",
+    idx = hotel_index(name="sec", sensitivity_label_field="label",
                       extra_fields=[SimpleField(name="userIds", type="Collection(Edm.String)", filterable=True,
                                                 permission_filter="userIds"),
                                     SimpleField(name="groupIds", type="Collection(Edm.String)", filterable=True,
@@ -41,7 +37,7 @@ try:
 except ImportError:  # pragma: no cover
     HAVE_CRYPTO = False
 
-LABELS = [FabricSensitivityLabel(label_id="secret", allowed_principals=[GUID.format(1)])]
+LABELS = [SensitivityLabel(label_id="secret", allowed_principals=[GUID.format(1)])]
 
 
 class TestKeyVault(unittest.TestCase):
@@ -52,7 +48,7 @@ class TestKeyVault(unittest.TestCase):
         def transport(method, url, headers, body):
             sent.append(url)
             return Response(200, {}, json.dumps({"kid": "x", "value": "AAAA"}).encode())
-        key = SearchResourceEncryptionKey(key_name="k", vault_uri="https://kv.vault.azure.net")
+        key = EncryptionKey(key_name="k", vault_url="https://kv.vault.azure.net")
         return KeyVaultKeyWrapper(HttpPipeline(transport=transport), wrap(StaticTokenCredential("t")), key)
 
     def test_kid_must_name_the_configured_vault_and_key(self):
@@ -68,10 +64,10 @@ class TestKeyVault(unittest.TestCase):
         w.unwrap({"kid": "https://KV.vault.azure.net/keys/k/abc", "value": "AAAA"})
         self.assertTrue(sent[0].startswith("https://kv.vault.azure.net/keys/k/abc/unwrapkey?"))
 
-    def test_vault_uri_must_be_https(self):
+    def test_vault_url_must_be_https(self):
         from fabric_search._security.encryption import KeyVaultKeyWrapper
         with self.assertRaises(ValueError):
-            KeyVaultKeyWrapper(None, None, SearchResourceEncryptionKey(key_name="k", vault_uri="http://kv"))
+            KeyVaultKeyWrapper(None, None, EncryptionKey(key_name="k", vault_url="http://kv"))
 
 
 @unittest.skipUnless(HAVE_CRYPTO, "needs the cryptography package")
@@ -85,7 +81,7 @@ class TestDataKey(unittest.TestCase):
 
     def cipher(self, store, can_create):
         from fabric_search._security.encryption import FieldCipher
-        idx = hotel_index(name="enc", encryption_key=SearchResourceEncryptionKey(key_name="k", vault_uri="https://kv.vault.azure.net"),
+        idx = hotel_index(name="enc", encryption_key=EncryptionKey(key_name="k", vault_url="https://kv.vault.azure.net"),
                           extra_fields=[SimpleField(name="secret_note", type="Edm.String")])
         return FieldCipher(idx, self.Wrap(), lambda: store.get("w"), lambda w: store.__setitem__("w", w),
                            can_create=can_create)
@@ -114,8 +110,8 @@ class TestDataKey(unittest.TestCase):
         from fabric_search._security.encryption import DataKeyMissing
         from fabric_search._engines.engine import EventhouseEngine
         from test_sdk import FakeKusto
-        idx = hotel_index(name="enc", encryption_key=SearchResourceEncryptionKey(
-            key_name="k", vault_uri="https://kv.vault.azure.net"),
+        idx = hotel_index(name="enc", encryption_key=EncryptionKey(
+            key_name="k", vault_url="https://kv.vault.azure.net"),
             extra_fields=[SimpleField(name="secret_note", type="Edm.String")])
         doc = {"id": "1", "secret_note": "x"}
         result = [[{"Count": 0}]]
@@ -156,8 +152,8 @@ class TestDataKey(unittest.TestCase):
         from fabric_search._security.encryption import DataKeyMissing
         from fabric_search._engines.engine import EventhouseEngine
         from test_sdk import FakeKusto
-        idx = hotel_index(name="enc", encryption_key=SearchResourceEncryptionKey(
-            key_name="k", vault_uri="https://kv.vault.azure.net"),
+        idx = hotel_index(name="enc", encryption_key=EncryptionKey(
+            key_name="k", vault_url="https://kv.vault.azure.net"),
             extra_fields=[SimpleField(name="secret_note", type="Edm.String")])
         for kind, name in (("dataKey", "enc"), ("dataKeyVersion", "enc/k0")):
             with self.subTest(kind=kind):
@@ -176,7 +172,7 @@ class TestDataKeyRotation(unittest.TestCase):
 
     def make(self, active, keys):
         from fabric_search._security.encryption import FieldCipher
-        idx = hotel_index(name="enc", encryption_key=SearchResourceEncryptionKey(key_name="k", vault_uri="https://kv.vault.azure.net"),
+        idx = hotel_index(name="enc", encryption_key=EncryptionKey(key_name="k", vault_url="https://kv.vault.azure.net"),
                           extra_fields=[SimpleField(name="secret_note", type="Edm.String")])
         return FieldCipher(idx, self.Wrap(), lambda: active.get("w"), lambda w: active.__setitem__("w", w),
                            load_keys=lambda: dict(keys),
@@ -291,9 +287,9 @@ class TestDataKeyRotation(unittest.TestCase):
         from unittest.mock import Mock
 
         conn = FakeKusto()
-        client = SearchIndexClient("https://x.kusto.fabric.microsoft.com", None, fabric_connection=conn)
-        index = hotel_index(name="enc", encryption_key=SearchResourceEncryptionKey(
-            key_name="k", vault_uri="https://kv.vault.azure.net"),
+        client = SearchIndexClient("https://x.kusto.fabric.microsoft.com", None, _connection=conn)
+        index = hotel_index(name="enc", encryption_key=EncryptionKey(
+            key_name="k", vault_url="https://kv.vault.azure.net"),
             extra_fields=[SimpleField(name="secret_note", type="Edm.String")])
         conn.mgmt(registry_put("index", "enc", index.to_json(), "idx"))
         wrapper = Mock(wraps=self.Wrap())
@@ -303,13 +299,13 @@ class TestDataKeyRotation(unittest.TestCase):
         baseline = len(conn.cmds)
         for kw in ({}, {"expected_key_ids": ["k0", "k1"]}):
             with self.subTest(arguments=kw), self.assertRaises(DataKeyMissing):
-                client.fabric_rotate_encryption_key("enc", key_wrapper=wrapper, **kw)
+                client.rotate_encryption_key("enc", key_wrapper=wrapper, **kw)
             self.assertEqual(len(conn.cmds), baseline)
             self.assertEqual(wrapper.mock_calls, [])
 
         conn.mgmt(registry_put("dataKeyVersion", "enc/k0", dict(self.Wrap().wrap(bytes([1]) * 32), keyId="k0"),
                                "restored-from-fixture-backup"))
-        client.fabric_rotate_encryption_key("enc", key_wrapper=wrapper, expected_key_ids=["k0", "k1"])
+        client.rotate_encryption_key("enc", key_wrapper=wrapper, expected_key_ids=["k0", "k1"])
         self.assertEqual([r["name"] for r in conn.registry[-3:]], ["enc/k1", "enc/k0", "enc"])
 
     def test_eventhouse_data_key_rotation_only_appends_and_keeps_legacy_values_readable(self):
@@ -322,8 +318,8 @@ class TestDataKeyRotation(unittest.TestCase):
                 raise HttpResponseError(f"Failed to resolve table {csl.split()[0]!r}", status_code=400)
             return None
         conn = FakeKusto(handler)
-        ic = SearchIndexClient("https://x.kusto.fabric.microsoft.com", None, fabric_connection=conn)
-        idx = hotel_index(name="enc", encryption_key=SearchResourceEncryptionKey(key_name="k", vault_uri="https://kv.vault.azure.net"),
+        ic = SearchIndexClient("https://x.kusto.fabric.microsoft.com", None, _connection=conn)
+        idx = hotel_index(name="enc", encryption_key=EncryptionKey(key_name="k", vault_url="https://kv.vault.azure.net"),
                           extra_fields=[SimpleField(name="secret_note", type="Edm.String")])
         ic.create_or_update_index(idx)
         import os as _o
@@ -333,20 +329,13 @@ class TestDataKeyRotation(unittest.TestCase):
         from unittest.mock import Mock
         wrapper = Mock(wraps=self.Wrap())
         n, reads = len(conn.cmds), len(conn.queries)
-        guard = SearchIndexClient("https://x.kusto.fabric.microsoft.com", None, fabric_connection=conn)
-        for options in ({}, {"retire_old_keys": True}, {"reencrypt": False, "retire_old_keys": True}):
-            with self.subTest(options=options), self.assertRaises(NotImplementedError):
-                guard.fabric_rotate_data_key("enc", key_wrapper=wrapper, **options)
-        self.assertEqual((len(conn.cmds), len(conn.queries), wrapper.mock_calls), (n, reads, []))
-
-        out = ic.fabric_rotate_data_key("enc", key_wrapper=wrapper, reencrypt=False)
-        self.assertEqual(out, {"active": out["active"], "reencrypted": 0, "retired": [], "remaining": None})
-        self.assertNotEqual(out["active"], "k0")
+        active = ic.rotate_data_key("enc", key_wrapper=wrapper)
+        self.assertNotEqual(active, "k0")
         self.assertTrue(all('kind = "dataKey' in c and "deleted = false" in c for c in conn.cmds[n:]))
         self.assertFalse(any("startswith" in c for c, _ in conn.queries[reads:] if not c.startswith("FvsRegistry")),
                          "append-only rotation must not scan document ciphertext")
         _, reader = ic._engine_cipher(idx, self.Wrap())
-        self.assertEqual(set(reader.key_ids()), {"k0", out["active"]})
+        self.assertEqual(set(reader.key_ids()), {"k0", active})
         n = len(conn.cmds)
         with self.assertRaises(NotImplementedError):
             reader.retire_data_keys()
@@ -354,7 +343,7 @@ class TestDataKeyRotation(unittest.TestCase):
         old = {"id": "1", "secret_note": self.legacy_v1(dek, "old")}
         self.assertEqual(reader.decrypt_doc(old)["secret_note"], "old")
         fresh = reader.encrypt_doc({"id": "2", "secret_note": "new"})
-        self.assertTrue(fresh["secret_note"].startswith(f"fvsenc:v2:{out['active']}:"))
+        self.assertTrue(fresh["secret_note"].startswith(f"fvsenc:v2:{active}:"))
 
     def test_key_id_parsing_rejects_odd_ids(self):
         from fabric_search._security.encryption import key_id_of
@@ -388,9 +377,9 @@ class TestRound3Where(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad):
                 check_where(bad)
 
-    def test_indexer_eventhouse_query_is_checked(self):
-        from fabric_search._ingest.indexer import Reader
-        from fabric_search.indexes.models import SearchIndexerDataContainer, SearchIndexerDataSourceConnection
+    def test_eventhouse_source_predicate_is_checked(self):
+        from fabric_search._ingest.reader import Reader
+        from fabric_search.indexes.models import DataSource
         seen = []
 
         class Conn:
@@ -400,24 +389,22 @@ class TestRound3Where(unittest.TestCase):
                     return [[{"ColumnName": "status"}]]
                 return [[]]
 
-        def reader(query):
-            ds = SearchIndexerDataSourceConnection(
-                name="d", type="fabricEventhouseTable", connection_string="https://e.kusto.fabric.microsoft.com;database=db",
-                container=SearchIndexerDataContainer(name="Docs", query=query))
-            return Reader(ds, None, None, kusto_factory=lambda u, d: Conn())
-        list(reader('status == "open"')._eventhouse(None))
+        def reader(where):
+            return Reader(DataSource(kind="eventhouseTable", table="Docs", where=where), None, None,
+                          kusto_factory=lambda u, d: Conn())
+        list(reader('status == "open"').read())
         self.assertIn('| where status == "open"', seen[-1])
         for bad in ["true | union Secrets", "id in (Secrets)"]:
             with self.assertRaises(ValueError):
-                list(reader(bad)._eventhouse(None))
+                list(reader(bad).read())
         self.assertEqual(len(seen), 2, "a syntactically refused predicate sends no query")
         with self.assertRaisesRegex(ValueError, "source table schema"):
-            list(reader('missing == "open"')._eventhouse(None))
+            list(reader('missing == "open"').read())
         self.assertTrue(seen[-1].endswith("| getschema | project ColumnName"))
 
     def test_registry_history_orders_ties_by_etag(self):
         from fabric_search._engines.kql import registry_history
-        self.assertIn("order by _it asc, etag asc", registry_history("searchTableBuild", "x"))
+        self.assertIn("order by _it asc, etag asc", registry_history("indexBuildClaim", "x"))
 
     def test_wrapped_keys_are_scoped_before_latest_and_tombstones_after(self):
         from fabric_search._security.encryption import DataKeyMissing
@@ -444,29 +431,29 @@ class TestRound3Where(unittest.TestCase):
 class TestLabelsAndScores(unittest.TestCase):
     def test_count_is_trimmed(self):
         idx, docs = secured_index()
-        c, _ = local(idx, docs, labels=LABELS, fabric_identity_resolver=lambda t: USERS[t])
-        self.assertEqual(c.get_document_count(query_source_authorization="tok-alice"), 30)   # owners 0, 2, 3 of 4
-        self.assertEqual(c.get_document_count(query_source_authorization="tok-bob"), 20)     # owners 1, 2
+        c, _ = local(idx, docs, labels=LABELS, identity_resolver=lambda t: USERS[t])
+        self.assertEqual(c.get_document_count(user_token="tok-alice"), 30)   # owners 0, 2, 3 of 4
+        self.assertEqual(c.get_document_count(user_token="tok-bob"), 20)     # owners 1, 2
 
     def visible(self, c, tok):
-        return {r["id"] for r in c.search(None, top=100, select="id", query_source_authorization=tok)}
+        return {r["id"] for r in c.search(None, top=100, select="id", user_token=tok)}
 
     def test_unlabeled_deny(self):
-        idx, docs = secured_index(fabric_sensitivity_label_unlabeled="deny")
-        c, _ = local(idx, docs, labels=LABELS, fabric_identity_resolver=lambda t: USERS[t])
+        idx, docs = secured_index(unlabeled_documents="deny")
+        c, _ = local(idx, docs, labels=LABELS, identity_resolver=lambda t: USERS[t])
         alice = self.visible(c, "tok-alice")
         self.assertTrue(alice)
         self.assertTrue(all(int(k[1:]) % 8 == 0 for k in alice))     # only labelled documents
         self.assertEqual(self.visible(c, "tok-bob"), set())
         with self.assertRaises(ValueError):
-            hotel_index(name="x", fabric_sensitivity_label_unlabeled="maybe")
+            hotel_index(name="x", unlabeled_documents="maybe")
 
     def test_bm25_statistics_ignore_hidden_documents(self):
         idx, docs = secured_index()
-        c, _ = local(idx, docs, labels=LABELS, fabric_identity_resolver=lambda t: USERS[t])
+        c, _ = local(idx, docs, labels=LABELS, identity_resolver=lambda t: USERS[t])
         got = {r["id"]: r["@search.score"] for r in c.search("hotel wifi", top=100, select="id",
-                                                              query_source_authorization="tok-bob")}
-        visible = {r["id"] for r in c.search(None, top=100, select="id", query_source_authorization="tok-bob")}
+                                                              user_token="tok-bob")}
+        visible = {r["id"] for r in c.search(None, top=100, select="id", user_token="tok-bob")}
         plain, _ = local(hotel_index(name="plain"), [d for d in hotel_docs(40) if d["id"] in visible])
         want = {r["id"]: r["@search.score"] for r in plain.search("hotel wifi", top=100, select="id")}
         self.assertEqual(set(got), set(want))

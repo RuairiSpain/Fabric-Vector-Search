@@ -1,6 +1,5 @@
-"""Tests for the dedicated rerankers (docs/16-sdk-fast-reranking.md).
+"""Tests for the dedicated rerankers (docs/search/16-sdk-fast-reranking.md).
 
-Run from experiments/search-preview:  python3 tests/test_rerank.py
 No network and no model download: the ONNX cross-encoder runs against a fake tokenizer and a
 fake onnxruntime session; the web API reranker runs against a fake transport.
 """
@@ -21,8 +20,8 @@ from fabric_search._query.ai import SemanticReranker  # noqa: E402
 from fabric_search._engines.engine import LocalEngine  # noqa: E402
 from fabric_search._http import HttpPipeline, Response  # noqa: E402
 from fabric_search._query.rerank import parallel_score  # noqa: E402
-from fabric_search.indexes.models import FabricRerankerParameters  # noqa: E402
-from fabric_search.models import VectorizableTextQuery  # noqa: E402
+from fabric_search.indexes.models import RerankerOptions  # noqa: E402
+from fabric_search.models import VectorQuery  # noqa: E402
 from fabric_search.rerankers import CachedReranker, CascadeReranker, FeatureReranker, OnnxCrossEncoder, best_window
 
 QUERY = "solar panel efficiency in winter"
@@ -242,7 +241,7 @@ class TestCascadeAndCache(unittest.TestCase):
 
 class TestParameters(unittest.TestCase):
     def test_validation(self):
-        P = FabricRerankerParameters
+        P = RerankerOptions
         with self.assertRaises(ValueError):
             P(kind="nope")
         with self.assertRaises(ValueError):
@@ -267,7 +266,7 @@ class TestParameters(unittest.TestCase):
             calls.append(len(b["documents"]))
             return Response(200, {}, json.dumps({"scores": overlap(b["query"], b["documents"])}).encode())
         sr = SemanticReranker(HttpPipeline(transport=transport), None)
-        p = FabricRerankerParameters(kind="webApi", url="https://rerank.example/score", window=10,
+        p = RerankerOptions(kind="webApi", url="https://rerank.example/score", window=10,
                                      parallel_requests=3, passage_words=6, cache_size=50)
         ps = PASSAGES * 2
         s, order = sr.rank(QUERY, ps, p)
@@ -284,25 +283,25 @@ class TestEndToEnd(unittest.TestCase):
 
     def client(self, params):
         idx = make_index()
-        idx.semantic_search.configurations[0].fabric_reranker = params
+        idx.semantic_configurations[0].reranker = params
         eng = LocalEngine(idx, self.docs)
-        return SearchClient("memory://", idx.name, None, fabric_engine=eng, vectorizer=hashing_vectorizer,
+        return SearchClient(None, idx.name, engine=eng, vectorizer=hashing_vectorizer,
                             page_size=10)
 
     def run_query(self, client):
         r = client.search("alpha bravo", query_type="semantic", semantic_configuration_name="sem",
-                          vector_queries=[VectorizableTextQuery(text="alpha bravo", k_nearest_neighbors=30)], top=10)
+                          vector_queries=[VectorQuery(text="alpha bravo", k_nearest_neighbors=30)], top=10)
         return list(r), r.get_debug_info()
 
     def test_feature_reranker_needs_no_network(self):
-        res, dbg = self.run_query(self.client(FabricRerankerParameters(kind="feature", window=30)))
+        res, dbg = self.run_query(self.client(RerankerOptions(kind="feature", window=30)))
         rr = [x["@search.reranker_score"] for x in res]
         self.assertEqual(len(res), 10)
         self.assertEqual(rr, sorted(rr, reverse=True))
         self.assertIn("rerank_ms", dbg)
 
     def test_cascade_reports_stages(self):
-        P = FabricRerankerParameters
+        P = RerankerOptions
         p = P(kind="cascade", window=30, stages=[P(kind="feature", window=30), P(kind="feature", window=10,
               feature_weights={"bm25": 3.0})])
         res, dbg = self.run_query(self.client(p))
@@ -312,7 +311,7 @@ class TestEndToEnd(unittest.TestCase):
     def test_reranker_object_as_override(self):
         idx = make_index()
         eng = LocalEngine(idx, self.docs)
-        c = SearchClient("memory://", idx.name, None, fabric_engine=eng, vectorizer=hashing_vectorizer,
+        c = SearchClient(None, idx.name, engine=eng, vectorizer=hashing_vectorizer,
                          reranker=CachedReranker(FeatureReranker()), page_size=10)
         a, _ = self.run_query(c)
         b, _ = self.run_query(c)

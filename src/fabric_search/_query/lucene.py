@@ -1,4 +1,4 @@
-"""Full-text query language (tier 2): AI Search `simple` and `full` (Lucene) syntax.
+"""Full-text query language: `simple` and `full` (Lucene) syntax.
 
 simple   +term (AND)  |  (OR)  -term (NOT)  "phrase"  prefix*  ( )  \\ escapes
 full     field:term  field:(a b)  AND OR NOT && || !  +/-  "phrase"~slop  term~[0-2] (fuzzy)
@@ -12,8 +12,8 @@ The parsed tree is compiled per index into
 Query terms are analyzed with each field's search analyzer, and expanded with the field's
 synonym maps before compilation.
 
-Deviation from AI Search, by design: in simple syntax with searchMode=any, `-term` excludes
-the term (AI Search reads `a -b` as `a OR NOT b`, which matches almost every document).
+In simple syntax with searchMode=any, `-term` excludes
+the term. (Azure AI Search reads `a -b` as `a OR NOT b`, which matches almost every document.)
 """
 from __future__ import annotations
 

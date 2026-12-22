@@ -58,6 +58,7 @@ def approved_kusto_hosts():
 
 
 def check_kusto_endpoint(url):
+    """The origin of an Eventhouse URL. Raises unless the host was approved with trust_kusto_hosts()."""
     u, origin = https_destination(url, origin_only=True)
     if u.hostname not in _KUSTO_TRUSTED:
         raise ValueError("Eventhouse host must be explicitly approved with trust_kusto_hosts() in operator code")

@@ -27,7 +27,9 @@ def _unsupported(what: str, hint: str = "Use an Eventhouse index."):
 
 
 class SparkEngine:
-    atomic_writes = False
+    """Runs a SearchClient over a Lakehouse vector index: SearchClient(None, name, engine=SparkEngine(store, index),
+    index_definition=index). Facets and suggestions need an Eventhouse."""
+
     supports_window = True
     supports_ordered_window = True
 
@@ -35,11 +37,10 @@ class SparkEngine:
         vectors = index.vector_fields()
         if len(vectors) != 1 or vectors[0].name != store.vec_col or index.key_field.name != store.id_col:
             raise ValueError("the index definition must name the key and the one vector column of the store")
-        _, algo, _, compression = index.profile_for(vectors[0])
-        metric = getattr(getattr(algo, "parameters", None), "metric", "cosine")
-        if str(getattr(metric, "value", metric)) != store.metric:
+        profile = index.vector_profile(vectors[0])
+        if profile.metric != store.metric:
             raise ValueError(f"the index definition uses another metric than the store ({store.metric})")
-        if compression is not None:
+        if profile.compression is not None:
             raise _unsupported("vector compression")
         if index.encryption_key:
             raise _unsupported("field encryption")

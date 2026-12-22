@@ -1,4 +1,4 @@
-"""Public names for the dedicated rerankers (see docs/16-sdk-fast-reranking.md).
+"""Public names for the dedicated rerankers (see docs/search/04-relevance.md).
 
     from fabric_search.rerankers import (
         FeatureReranker, OnnxCrossEncoder, CascadeReranker, CachedReranker, best_window, quantize_cross_encoder)

@@ -1,15 +1,14 @@
 """DeltaLakehouseStore: the Lakehouse store without Spark.
 
-Implements fabric_search._indexing.stores.base.VectorStore, so VectorIndexManager (full index, partial
-index, auto re-index policy, effort presets, warm start, validation) works unchanged:
+Works with VectorIndexManager like the other stores:
 
-    from fabric_search._indexing.manager import VectorIndexManager
+    from fabric_search.indexing import DeltaLakehouseStore, IndexConfig, VectorIndexManager, tables_uri
     store = DeltaLakehouseStore(tables_uri("<workspace-id>", "<lakehouse-id>"), "docs",
                                writer_coordinator=coordinate_writer)
     mgr = VectorIndexManager(store, IndexConfig(metric="cosine"))
     mgr.full_index()
 
-Differences from the Spark SparkLakehouseStore:
+Differences from SparkLakehouseStore:
 * runs in a Fabric *Python* notebook (single node, 2-64 vCores) - no Spark session to start or pay for
 * reads with DuckDB over the Delta table's Arrow dataset, writes / merges / deletes with delta-rs
 * math in Rust (fabric_search_native) when installed, else NumPy
@@ -19,11 +18,11 @@ Differences from the Spark SparkLakehouseStore:
 Sidecar tables use the same names as the Spark store (<src>_vecindex_v<N>, <src>_veccentroids_v<N>,
 <src>_vecstate, <src>_veclog) plus <src>_veccodec_v<N>. With vector_codec="float32" the index table
 has the same `embedding array<float>` column as the Spark store; other codecs use a `code binary`
-column (and `rescore binary` when keep_original is set), which only fabric_search._native can decode.
+column (and `rescore binary` when keep_original is set), which only this store can decode.
 
 Deletion vectors: delta-rs cannot write to tables with deletion vectors. Index tables are created
 by this store with delta.enableDeletionVectors=false. The SOURCE table is only read; preflight()
-reports whether it uses deletion vectors (see docs/08-limitations-and-risks.md).
+reports whether it uses deletion vectors (see docs/native/08-limitations-and-risks.md).
 """
 from __future__ import annotations
 
@@ -46,7 +45,7 @@ from ..vectors import l2_normalize
 from ..._native import kernels as K
 from ..._native._backend import backend_info, configure_threads
 from ..codecs import Codec, rescore_codec
-from .delta_config import PerfConfig
+from .delta_config import DeltaStoreConfig
 from .layout import SortedSpill
 from ..memory_ivf import MemoryIVF
 from .tableio import Batch, DeltaRsIO, MemoryIO, TableIO, batch_len, take
@@ -65,7 +64,7 @@ def _now64() -> np.datetime64:
 class DeltaLakehouseStore(VectorStore):
     def __init__(self, tables_uri: str, source_table: str, id_column: str = "id", vector_column: str = "embedding",
                  metric: str = "cosine", change_mode: str = "cdf", change_column: Optional[str] = None,
-                 perf: Optional[PerfConfig] = None, io: Optional[TableIO] = None,
+                 config: Optional[DeltaStoreConfig] = None, io: Optional[TableIO] = None,
                  storage_options: Optional[Callable[[], dict]] = None, index_tables_uri: Optional[str] = None,
                  index_table_properties: Optional[dict] = None, *,
                  writer_coordinator: Optional[Callable[[str], AbstractContextManager]] = None):
@@ -73,7 +72,7 @@ class DeltaLakehouseStore(VectorStore):
             raise ValueError("change_mode must be cdf | column | antijoin")
         if change_mode == "column" and not change_column:
             raise ValueError("change_mode='column' needs change_column")
-        self.perf = perf or PerfConfig()
+        self.perf = config or DeltaStoreConfig()
         if self.perf.threads:
             configure_threads(self.perf.threads)
         if io is None:

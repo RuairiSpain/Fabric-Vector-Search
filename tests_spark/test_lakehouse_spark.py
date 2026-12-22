@@ -32,7 +32,7 @@ def spark(tmp_path_factory):
     from delta import configure_spark_with_delta_pip
     from pyspark.sql import SparkSession
     home = tmp_path_factory.mktemp("spark")
-    b = (SparkSession.builder.master("local[4]").appName("fabric_search._indexing")
+    b = (SparkSession.builder.master("local[4]").appName("fabric-search")
          .config("spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension")
          .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog")
          .config("spark.sql.shuffle.partitions", "4").config("spark.ui.enabled", "false")
@@ -152,8 +152,7 @@ def search_client(spark, table, change_mode="cdf"):
     """200 rows; the text of row i holds a word per property, so expected results are easy to compute."""
     from fabric_search._engines.spark import SparkEngine
     from fabric_search._search_client import SearchClient
-    from fabric_search.indexes.models import (HnswAlgorithmConfiguration, SearchableField, SearchField, SearchIndex,
-                                              SimpleField, VectorSearch, VectorSearchProfile)
+    from fabric_search.indexes.models import SearchableField, SearchIndex, SimpleField, VectorField
     spark.sql(f"CREATE TABLE {table} (id string, body string, n int, tags array<string>, at timestamp, "
               "embedding array<float>) USING delta TBLPROPERTIES (delta.enableChangeDataFeed = true)")
     add_docs(spark, table, range(200))
@@ -167,13 +166,10 @@ def search_client(spark, table, change_mode="cdf"):
         SimpleField(name="n", type="Edm.Int32", filterable=True, sortable=True),
         SimpleField(name="tags", type="Collection(Edm.String)", filterable=True),
         SimpleField(name="at", type="Edm.DateTimeOffset", filterable=True, sortable=True),
-        SearchField(name="embedding", type="Collection(Edm.Single)", searchable=True, vector_search_dimensions=DIM,
-                    vector_search_profile_name="p")],
-        vector_search=VectorSearch(profiles=[VectorSearchProfile(name="p", algorithm_configuration_name="a")],
-                                   algorithms=[HnswAlgorithmConfiguration(name="a")]))
+        VectorField(name="embedding", dimensions=DIM)])
     engine = SparkEngine(store, index)
     engine.keyword.build()
-    return SearchClient("https://unused.kusto.fabric.microsoft.com", "docs", None, fabric_engine=engine), engine, mgr
+    return SearchClient("https://unused.kusto.fabric.microsoft.com", "docs", None, engine=engine), engine, mgr
 
 
 def doc(i):
@@ -189,12 +185,12 @@ def add_docs(spark, table, ids):
 def test_search_agrees_with_the_local_engine(spark):
     from fabric_search._engines.engine import LocalEngine
     from fabric_search._search_client import SearchClient
-    from fabric_search.models import VectorizedQuery
+    from fabric_search.models import VectorQuery
     client, engine, _ = search_client(spark, "searched")
     rows = [dict(zip(("id", "body", "n", "tags", "at", "embedding"), doc(i))) for i in range(200)]
     local = SearchClient("https://unused.kusto.fabric.microsoft.com", "docs", None,
-                         fabric_engine=LocalEngine(engine.index, rows, nlist=8, nprobe=8))
-    v = [VectorizedQuery(vector=vec(12), k_nearest_neighbors=10, fields="embedding")]
+                         engine=LocalEngine(engine.index, rows, nlist=8, nprobe=8))
+    v = [VectorQuery(vector=vec(12), k_nearest_neighbors=10, fields="embedding")]
     for text, kw in [("runs", {}), ("walks boot", {"search_mode": "all"}), ('"running shoes"', {"include_total_count": True}),
                      ("shoes -item20", {"search_mode": "all", "include_total_count": True}), ("item7", {"vector_queries": v}),
                      (None, {"vector_queries": v}), (None, {"vector_queries": v, "filter": "tags/any(t: t eq 'odd') and n lt 150"}),

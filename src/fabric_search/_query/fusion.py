@@ -1,4 +1,4 @@
-"""Reciprocal rank fusion (RRF), the method Azure AI Search uses for hybrid queries.
+"""Reciprocal rank fusion (RRF), for hybrid queries.
 
     fused(d) = sum over the ranked lists that contain d of  weight / (rank_constant + rank)
 

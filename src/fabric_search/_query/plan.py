@@ -1,4 +1,4 @@
-"""Engine-neutral search plan built from AI Search style arguments."""
+"""The engine-neutral search plan."""
 from __future__ import annotations
 
 import math
@@ -43,11 +43,11 @@ class VectorLeg:
     effort: Optional[str] = None
     nprobe: Optional[int] = None
     metric: str = "cosine"
-    text: Optional[str] = None      # VectorizableTextQuery text (vectorized by the client)
-    image_url: Optional[str] = None  # VectorizableImageUrlQuery (tier 3)
-    image_b64: Optional[str] = None  # VectorizableImageBinaryQuery (tier 3)
-    filter: Any = None              # filter_override (_odata node); None = the request filter
-    own_filter: bool = False        # True when filter_override was given
+    text: Optional[str] = None      # query text, vectorized by the client
+    image_url: Optional[str] = None
+    image_b64: Optional[str] = None
+    filter: Any = None              # the vector query's own filter (_odata node)
+    own_filter: bool = False        # True when the vector query has its own filter
     compression: Any = None         # _quant.CompressionSpec
     oversampling: Optional[float] = None
     dims: int = 0
@@ -85,7 +85,7 @@ class Plan:
     index: Any                                   # indexes.models.SearchIndex
     vectors: List[VectorLeg] = field(default_factory=list)
     text: Optional[TextLeg] = None
-    filter: Any = None                           # preview.filters.Expr
+    filter: Any = None                           # _odata node
     filter_mode: str = "preFilter"
     window: int = 50                             # ranked ids kept for paging
     skip: int = 0
@@ -101,7 +101,6 @@ class Plan:
     rerank_window: int = 50
     debug: bool = False
     rrf_k: int = 60
-    # tier 2 / 3 / 4
     extra_text: List[TextLeg] = field(default_factory=list)     # query rewrites
     facets: List[Any] = field(default_factory=list)             # _relevance.FacetSpec
     facet_mode: str = "countRetrievableResults"
@@ -116,10 +115,11 @@ class Plan:
     search_text: Optional[str] = None
     query_syntax: str = "simple"
     search_fields: List[str] = field(default_factory=list)
-    security: Any = None                                        # _odata node added by the runtime (tier 4)
+    security: Any = None                                        # _odata node added by the runtime
     elevated: bool = False
     rank_pool: Optional[int] = None              # fixed relevance candidate window for explicit field ordering
     sort_select: List[str] = field(default_factory=list)  # extra internal scalar values for client ordering
+    group_by: Optional[str] = None               # keep the best result per value of this field
 
     def effective_filter(self, leg: Optional[VectorLeg] = None):
         from .odata import conj
@@ -172,11 +172,11 @@ def order_hits(hits, plan, rows):
         date, fraction, zone = match.groups()
         return _utc(parse_iso(date + (zone or ""))), Decimal("0." + (fraction or "0"))
 
-    for field, descending in reversed(plan.order_by):
-        datetime_field = plan.index.field(field).type == "Edm.DateTimeOffset"
+    for name, descending in reversed(plan.order_by):
+        datetime_field = plan.index.field(name).type == "Edm.DateTimeOffset"
 
         def key(hit):
-            value = rows[hit["id"]].get(field)
+            value = rows[hit["id"]].get(name)
             if datetime_field and value == "":
                 value = None
             if datetime_field and value is not None:

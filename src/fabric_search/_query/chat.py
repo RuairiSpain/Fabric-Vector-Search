@@ -1,6 +1,6 @@
-"""Chat model client for the tier 3 features (query rewrites, answers, knowledge base planning,
+"""Chat model client (query rewrites, answers, knowledge base planning,
 answer synthesis, streaming). Azure OpenAI / Foundry chat completions with the client's Entra ID
-credential; or any callable you pass as fabric_llm=:
+credential; or any callable you pass as chat_model=:
 
     def my_llm(messages, *, json_mode=False, stream=False) -> str | Iterator[str]
 """
@@ -15,29 +15,28 @@ from ..identity import COGNITIVE_SERVICES_SCOPE, auth_headers, cognitive_headers
 
 
 class ChatModel:
-    def __init__(self, http, credential, *, resource_url: Optional[str] = None, deployment_name: Optional[str] = None,
+    def __init__(self, http, credential, *, endpoint: Optional[str] = None, deployment: Optional[str] = None,
                  api_version: str = "2024-10-21", override: Optional[Callable] = None, max_tokens: int = 800):
         self.http, self.cred = http, credential
-        self.resource_url, self.deployment, self.api_version = resource_url, deployment_name, api_version
+        self.endpoint, self.deployment, self.api_version = endpoint, deployment, api_version
         self.override, self.max_tokens = override, max_tokens
 
     @classmethod
     def from_params(cls, http, credential, params, override=None) -> Optional["ChatModel"]:
-        """params: AzureOpenAIVectorizerParameters / FabricRerankerParameters / KnowledgeBaseAzureOpenAIModel."""
+        """params: RerankerOptions or AzureOpenAIChatModel (endpoint, deployment, api_version)."""
         if override is not None:
             return cls(http, credential, override=override)
-        p = getattr(params, "azure_open_ai_parameters", None) or params
-        if p is None or not getattr(p, "resource_url", None) or not getattr(p, "deployment_name", None):
+        if params is None or not params.endpoint or not params.deployment:
             return None
-        return cls(http, credential, resource_url=p.resource_url, deployment_name=p.deployment_name,
-                   api_version=getattr(p, "api_version", None) or "2024-10-21")
+        return cls(http, credential, endpoint=params.endpoint, deployment=params.deployment,
+                   api_version=params.api_version or "2024-10-21")
 
     @property
     def available(self) -> bool:
-        return self.override is not None or bool(self.resource_url and self.deployment)
+        return self.override is not None or bool(self.endpoint and self.deployment)
 
     def _url(self) -> str:
-        return (f"{self.resource_url.rstrip('/')}/openai/deployments/{self.deployment}/chat/completions"
+        return (f"{self.endpoint.rstrip('/')}/openai/deployments/{self.deployment}/chat/completions"
                 f"?api-version={self.api_version}")
 
     def complete(self, messages: List[Dict[str, str]], *, json_mode: bool = False, temperature: float = 0.0) -> str:
@@ -46,7 +45,7 @@ class ChatModel:
             return out if isinstance(out, str) else "".join(out)
         if not self.available:
             raise ValueError("no chat model configured (give a model on the knowledge base / semantic configuration, "
-                             "or fabric_llm=)")
+                             "or chat_model=)")
         body = {"messages": messages, "temperature": temperature, "max_tokens": self.max_tokens}
         if json_mode:
             body["response_format"] = {"type": "json_object"}

@@ -9,7 +9,7 @@ import math
 import time
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
-from ..models import VectorFilterMode, VectorizableTextQuery, VectorizedQuery
+from ..models import VectorQuery
 
 
 def _percentile(values: Sequence[float], p: float) -> float:
@@ -24,14 +24,14 @@ def _mean(values) -> float:
 
 def filtered_recall(client, queries: Iterable[Sequence[float]], filters: Sequence[Optional[str]] = (None,), *,
                     k: int = 10, vector_field: Optional[str] = None,
-                    modes: Sequence[str] = tuple(m.value for m in VectorFilterMode)) -> List[Dict[str, Any]]:
+                    modes: Sequence[str] = ("preFilter", "postFilter", "strictPostFilter")) -> List[Dict[str, Any]]:
     """One row per filter and filter mode. short_results: share of queries that returned fewer rows than exist."""
     queries, key, out = [list(map(float, q)) for q in queries], client._index().key_field.name, []
 
     def run(q, flt, **kw):
         exhaustive = kw.pop("exhaustive", False)
-        vq = VectorizedQuery(vector=q, k_nearest_neighbors=k, fields=vector_field, exhaustive=exhaustive)
-        return {d[key] for d in client.search(vector_queries=[vq], filter=flt, top=k, select=[key], **kw)}
+        vq = VectorQuery(vector=q, k_nearest_neighbors=k, fields=vector_field, exhaustive=exhaustive)
+        return {d[key] for d in client.search(vector_queries=[vq], filter=flt, top=k, select=[key], group_by="", **kw)}
 
     for flt in filters:
         truth = [run(q, flt, exhaustive=True) for q in queries]
@@ -62,20 +62,21 @@ def relevance_report(client, labelled: Iterable[Dict[str, Any]], *, k: int = 10,
                      semantic: bool = False) -> List[Dict[str, Any]]:
     """labelled: [{"text": "...", "relevant": ["key", ...], "vector": [...] (optional)}].
 
-    Without "vector" the index needs a vectorizer. semantic=True also measures hybrid search with the
+    Without "vector" the index needs a vectorizer. When the index returns one result per source row (group_by
+    in its search defaults), the keys are those of the rows, else of the documents. semantic=True also measures hybrid search with the
     semantic configuration of the index."""
-    key = client._index().key_field.name
+    index = client._index()
+    key = (index.search_defaults.group_by if index.search_defaults else None) or index.key_field.name
     modes = ["vector", "keyword", "hybrid"] + (["semantic"] if semantic else [])
     results: Dict[str, list] = {m: [] for m in modes}
     for item in labelled:
         kw = dict(k_nearest_neighbors=max(50, k), fields=vector_field)
-        vq = VectorizableTextQuery(text=item["text"], **kw) if item.get("vector") is None else \
-            VectorizedQuery(vector=item["vector"], **kw)
+        vq = VectorQuery(text=item["text"], **kw) if item.get("vector") is None else \
+            VectorQuery(vector=item["vector"], **kw)
         for mode in modes:
-            args: Dict[str, Any] = {} if mode == "keyword" else {"vector_queries": [vq]}
-            if mode == "semantic":
-                args["query_type"] = "semantic"
+            args: Dict[str, Any] = {"mode": "keyword"} if mode == "keyword" else {"vector_queries": [vq]}
+            args["semantic"] = mode == "semantic"           # not the search defaults of the index
             docs = client.search(None if mode == "vector" else item["text"], top=k, select=[key], **args)
-            results[mode].append(ranking_metrics([d[key] for d in docs], map(str, item["relevant"]), k))
+            results[mode].append(ranking_metrics([str(d[key]) for d in docs], map(str, item["relevant"]), k))
     return [{"retrieval": m, "queries": len(rows), **{name: _mean(r[name] for r in rows) for name in ("recall", "mrr", "ndcg")}}
             for m, rows in results.items()]

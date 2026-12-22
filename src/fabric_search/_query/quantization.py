@@ -1,5 +1,5 @@
-"""Vector compression (tier 2): scalar (int8) and binary quantization, Matryoshka truncation,
-oversampling and full-precision rescoring - the AI Search compression options.
+"""Vector compression: scalar (int8) and binary quantization, Matryoshka truncation,
+oversampling and full-precision rescoring.
 
 Storage (written by the SDK at upload, hidden from results):
     fvs_q_<field>   int8 codes (dynamic array of ints, absmax-scaled per vector)   scalar
@@ -33,27 +33,10 @@ class CompressionSpec:
 def spec_for(comp) -> Optional[CompressionSpec]:
     if comp is None:
         return None
-    if comp.kind not in ("scalarQuantization", "binaryQuantization"):
-        raise ValueError(f"unsupported compression kind {comp.kind!r}")
-    kind = "binary" if comp.kind == "binaryQuantization" else "scalar"
-    ro = comp.rescoring_options
-    rescore = True if ro is None or ro.enable_rescoring is None else bool(ro.enable_rescoring)
     from .plan import oversampling_factor
-    os_ = ro.default_oversampling if ro is not None else None
-    if os_ is None:
-        os_ = comp.default_oversampling
-    os_ = oversampling_factor(4.0 if os_ is None else os_)
-    method = getattr(getattr(ro, "rescore_storage_method", None), "value", getattr(ro, "rescore_storage_method", None))
-    discard = method == "discardOriginals"
-    if discard:
-        rescore = False
-    if kind == "scalar":
-        dt = getattr(getattr(comp.parameters, "quantized_data_type", None), "value",
-                     getattr(comp.parameters, "quantized_data_type", None)) if comp.parameters else None
-        if dt not in (None, "int8"):
-            raise ValueError("scalar quantization supports quantized_data_type='int8'")
-    return CompressionSpec(kind, int(comp.truncation_dimension) if comp.truncation_dimension else None, rescore,
-                           max(1.0, os_), discard)
+    return CompressionSpec(comp.kind, int(comp.truncate_dimensions) if comp.truncate_dimensions else None,
+                           bool(comp.rescore), oversampling_factor(4.0 if comp.oversampling is None else comp.oversampling),
+                           bool(comp.discard_originals))
 
 
 def code_column(field: str) -> str:

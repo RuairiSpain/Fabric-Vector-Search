@@ -1,8 +1,8 @@
-"""Dedicated rerankers: fast alternatives to the LLM judge for query_type='semantic'.
+"""Rerankers that run in the process of the caller, for the semantic configuration of an index.
 
 The LLM reranker (kind='azureOpenAIChat') costs one chat call per query, typically several
 hundred ms to over a second for 50 passages. This module adds rerankers that run inside the
-caller's process, so they need no network call:
+caller's process and need no network call:
 
   FeatureReranker      a learned linear model over lexical and retrieval features
                        (query-term coverage, BM25 within the window, phrase, proximity,
@@ -20,7 +20,7 @@ caller's process, so they need no network call:
                        than the first N characters, so a model can read fewer tokens with no
                        loss of quality (cross-encoder cost grows faster than linearly with length).
 
-Every reranker returns scores on the AI Search 0-4 scale (@search.rerankerScore), so
+Every reranker returns scores on one 0-4 scale (@search.reranker_score), so
 reranker thresholds and answers keep working unchanged. rank() also returns the final order:
 a cascade's later stages decide the order of their survivors.
 """
@@ -559,7 +559,7 @@ def parallel_score(fn: Callable[[List[str]], List[float]], passages: List[str], 
 
 # ------------------------------------------------------------------ from parameters
 def from_parameters(params, remote: Callable[[Any], Reranker]) -> Reranker:
-    """Build a reranker from FabricRerankerParameters. remote(params) builds the network
+    """Build a reranker from RerankerOptions. remote(params) builds the network
     kinds (azureOpenAIChat, webApi), which live on the client runtime."""
     kind = params.kind
     if kind == "feature":

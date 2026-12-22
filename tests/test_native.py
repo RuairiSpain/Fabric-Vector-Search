@@ -17,7 +17,7 @@ from fabric_search._native import _reference as ref  # noqa: E402
 from fabric_search._native import kernels as K  # noqa: E402
 from fabric_search._native._backend import NATIVE  # noqa: E402
 from fabric_search._indexing.codecs import CODECS, Codec  # noqa: E402
-from fabric_search._indexing.stores.delta_config import PerfConfig  # noqa: E402
+from fabric_search._indexing.stores.delta_config import DeltaStoreConfig  # noqa: E402
 from fabric_search._indexing.stores.layout import SortedSpill  # noqa: E402
 from fabric_search._indexing.stores.delta_lakehouse import DeltaLakehouseStore  # noqa: E402
 from fabric_search._indexing.stores.tableio import MemoryIO, sql_where  # noqa: E402
@@ -156,15 +156,15 @@ class TestCodecs(unittest.TestCase):
 
 class TestConfig(unittest.TestCase):
     def test_codec_defaults(self):
-        self.assertEqual(PerfConfig().keep_original, "none")
-        p = PerfConfig(vector_codec="int8")
+        self.assertEqual(DeltaStoreConfig().keep_original, "none")
+        p = DeltaStoreConfig(vector_codec="int8")
         self.assertEqual((p.keep_original, p.oversampling), ("bfloat16", 4.0))
-        self.assertEqual(PerfConfig(vector_codec="binary").oversampling, 10.0)
-        self.assertEqual(PerfConfig(vector_codec="int8", keep_original="none").oversampling, 1.0)
+        self.assertEqual(DeltaStoreConfig(vector_codec="binary").oversampling, 10.0)
+        self.assertEqual(DeltaStoreConfig(vector_codec="int8", keep_original="none").oversampling, 1.0)
         with self.assertRaises(ValueError):
-            PerfConfig(vector_codec="binary", keep_original="none")
+            DeltaStoreConfig(vector_codec="binary", keep_original="none")
         with self.assertRaises(ValueError):
-            PerfConfig(vector_codec="int4")
+            DeltaStoreConfig(vector_codec="int4")
 
     def test_training_uses_the_kernels(self):
         import fabric_search._indexing.trainer as tr
@@ -273,7 +273,7 @@ BASE = "mem://ws/lh/Tables"
 def make_store(io, perf=None, change_mode="cdf", nlist=64):
     st = DeltaLakehouseStore(BASE, "docs", change_mode=change_mode,
                             change_column="modified_at" if change_mode == "column" else None,
-                            perf=perf or PerfConfig(batch_rows=2500), io=io)
+                            config=perf or DeltaStoreConfig(batch_rows=2500), io=io)
     cfg = IndexConfig(metric="cosine", nlist=nlist, min_rows_for_index=100, backend="builtin_emeans",
                       validation_queries=60)
     return st, VectorIndexManager(st, cfg, ReindexPolicy(min_hours_between_reindex=0), verbose=False)
@@ -497,7 +497,7 @@ class TestStore(unittest.TestCase):
         for codec, floor in (("float32", 0.9), ("float16", 0.9), ("int8", 0.9), ("binary", 0.85)):
             io = MemoryIO()
             x = seed_source(io, n=5000, d=64)
-            st, mgr = make_store(io, PerfConfig(vector_codec=codec, batch_rows=2000))
+            st, mgr = make_store(io, DeltaStoreConfig(vector_codec=codec, batch_rows=2000))
             mgr.full_index()
             cols = io.tables[st.index_table(1)].schema
             self.assertIn("embedding" if codec == "float32" else "code", cols)
@@ -510,7 +510,7 @@ class TestStore(unittest.TestCase):
     def test_truncation(self):
         io = MemoryIO()
         x = seed_source(io, n=4000, d=64)
-        st, mgr = make_store(io, PerfConfig(truncate_dimension=32, batch_rows=2000))
+        st, mgr = make_store(io, DeltaStoreConfig(truncate_dimension=32, batch_rows=2000))
         state = mgr.full_index()
         self.assertEqual(state.dim, 32)
         self.assertEqual(st.load_centroids(1).shape[1], 32)
@@ -523,7 +523,7 @@ class TestStore(unittest.TestCase):
         for budget in (10 ** 10, 0):
             io = MemoryIO()
             seed_source(io, n=3000)
-            st, mgr = make_store(io, PerfConfig(memory_budget_bytes=budget, batch_rows=700))
+            st, mgr = make_store(io, DeltaStoreConfig(memory_budget_bytes=budget, batch_rows=700))
             mgr.full_index()
             b = io.tables[st.index_table(1)].versions[-1]
             outs.append((list(b["id"]), b["cluster_id"].tolist()))
@@ -553,7 +553,7 @@ class TestStore(unittest.TestCase):
     def test_rejects_quantized_euclidean(self):
         io = MemoryIO()
         seed_source(io, n=2000)
-        st = DeltaLakehouseStore(BASE, "docs", metric="euclidean", perf=PerfConfig(vector_codec="int8"), io=io)
+        st = DeltaLakehouseStore(BASE, "docs", metric="euclidean", config=DeltaStoreConfig(vector_codec="int8"), io=io)
         self.assertTrue(st.acquire_lock("test", "build", 0))
         try:
             with self.assertRaises(ValueError):
@@ -617,7 +617,7 @@ class TestStore(unittest.TestCase):
         seed_source(io, n=2000)
         st, mgr = make_store(io, nlist=16)
         self.assertTrue(st.acquire_lock("a", "full_index", 60))
-        other = DeltaLakehouseStore(BASE, "docs", perf=PerfConfig(batch_rows=2500), io=io)
+        other = DeltaLakehouseStore(BASE, "docs", config=DeltaStoreConfig(batch_rows=2500), io=io)
         self.assertFalse(other.acquire_lock("b", "full_index", 60), "second claim must lose while the first is live")
         st.release_lock("a")
         self.assertTrue(other.acquire_lock("b", "full_index", 60), "lease is free after release")

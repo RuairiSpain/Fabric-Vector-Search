@@ -1,15 +1,14 @@
-"""Embedding reuse for indexer runs (the Fabric counterpart of the AI Search indexer cache).
+"""Reuse of embeddings between builds.
 
 Every chunk sent to an embedding skill is fingerprinted with SHA-256 over
-    skill type | resource URL | deployment | model | dimensions | exact text.
+    endpoint | deployment | model | dimensions | exact text.
 If the fingerprint is already in the cache, the stored vector is reused and the model is not called.
 Because the model settings are part of the fingerprint, changing the embedding model, deployment or
 dimensions can never reuse a stale vector: every chunk misses and is embedded again. Unchanged rows
-(and unchanged chunks of edited rows) cost no embedding calls, even after reset_indexer / a rebuild.
+(and unchanged chunks of edited rows) cost no embedding calls.
 
-The cache lives in a KQL table next to the index (default "<indexer>_embcache"):
-    h:string (namespaced fingerprint), v:dynamic (vector), at:datetime (written)
-Cache reset changes the namespace without deleting physical rows.
+The cache is a KQL table next to the index, "<index>_embcache":
+    h:string (fingerprint), v:dynamic (vector), at:datetime (written)
 """
 from __future__ import annotations
 
@@ -24,10 +23,8 @@ CACHE_MAPPING = "FvsEmbCacheMapping"
 
 
 def fingerprint(skill, text: str) -> str:
-    parts = [str(getattr(skill, "odata_type", "") or "").rsplit(".", 1)[-1],
-             str(getattr(skill, "resource_url", "") or getattr(skill, "uri", "") or "").rstrip("/").lower(),
-             str(getattr(skill, "deployment_name", "") or ""), str(getattr(skill, "model_name", "") or ""),
-             str(getattr(skill, "dimensions", "") or ""), text]
+    parts = ["1", skill.endpoint.rstrip("/").lower(), skill.deployment, skill.model or "",
+             str(skill.dimensions or ""), text]
     return hashlib.sha256(json.dumps(parts, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
@@ -89,36 +86,51 @@ class KustoEmbeddingCache:
         now = datetime.now(timezone.utc).isoformat()
         self.conn.ingest_stream(self.table, [{"h": h, "v": v, "at": now} for h, v in items.items()], CACHE_MAPPING)
 
-def default_cache_table(indexer_name: str) -> str:
-    return f"{indexer_name}_embcache"
+
+def cache_table(index_name: str) -> str:
+    return f"{index_name}_embcache"
 
 
-class _NamespacedCache:
-    """Keep generations in the existing table without looking up or deleting obsolete entries."""
-
-    def __init__(self, inner, namespace):
-        self.inner, self.namespace = inner, namespace
-
-    def _key(self, fingerprint):
-        return hashlib.sha256(f"{self.namespace}:{fingerprint}".encode("ascii")).hexdigest()
-
-    def get_many(self, hashes):
-        keys = {self._key(h): h for h in hashes}
-        return {keys[k]: v for k, v in self.inner.get_many(keys).items() if k in keys}
-
-    def put_many(self, items):
-        self.inner.put_many({self._key(k): v for k, v in items.items()})
+# Longest `datetime.now(timezone.utc).isoformat()` the Eventhouse cache stamps on each record.
+_CACHE_STAMP = "0000-00-00T00:00:00.000000+00:00"
 
 
-def open_cache(conn, indexer, override=None, *, namespace=None):
-    """The cache for an indexer, or None when the indexer has no cache configured."""
-    cache = override
-    if cache is None:
-        c = getattr(indexer, "cache", None)
-        if c is None or getattr(c, "fabric_reuse_embeddings", True) is False:
-            return None
-        cache = KustoEmbeddingCache(conn, getattr(c, "fabric_table", None) or default_cache_table(indexer.name))
-    return _NamespacedCache(cache, namespace) if namespace is not None else cache
+def _request_bound(raw_bytes: int) -> int:
+    # Covers the uncompressed JSON lines and zlib's worst-case deflate expansion plus the gzip wrapper.
+    return raw_bytes + (raw_bytes >> 10) + 64
 
 
-__all__ = ["fingerprint", "MemoryEmbeddingCache", "KustoEmbeddingCache", "open_cache", "default_cache_table"]
+def publish(cache, entries: Dict[str, List[float]], warnings: List[str]) -> None:
+    """Best-effort cache publication in requests bounded by the streaming-ingest limits."""
+    from .._engines import engine as _engine
+
+    limit, max_docs = _engine.INGEST_MAX_BYTES, _engine.INGEST_MAX_DOCS
+    batch: Dict[str, List[float]] = {}
+    size = skipped = failed = 0
+
+    def send():
+        nonlocal failed
+        try:
+            cache.put_many(batch)
+        except Exception:  # noqa: BLE001 - a cache miss costs re-embedding, not correctness
+            failed += len(batch)
+
+    for fp, vector in entries.items():
+        # Same compact, ASCII-escaped encoding as the ingest request; one newline per record.
+        n = len(json.dumps({"h": fp, "v": vector, "at": _CACHE_STAMP}, separators=(",", ":"), default=str)) + 1
+        if _request_bound(n) > limit:
+            skipped += 1
+            continue
+        if batch and (_request_bound(size + n) > limit or len(batch) >= max_docs):
+            send()
+            batch, size = {}, 0
+        batch[fp] = vector
+        size += n
+    if batch:
+        send()
+    if skipped or failed:
+        warnings.append(f"embedding cache publication incomplete ({failed} failed, {skipped} too large); "
+                        "future runs may need to re-embed")
+
+
+__all__ = ["fingerprint", "MemoryEmbeddingCache", "KustoEmbeddingCache", "cache_table", "publish"]

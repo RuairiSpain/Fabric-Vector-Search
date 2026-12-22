@@ -1,14 +1,14 @@
 """Tests for the client SDK (fabric_search).
 
-Run from experiments/search-preview:  python3 tests/test_sdk.py
-Engines covered: LocalEngine (end to end), EventhouseEngine (generated KQL + parsing
-through a fake Kusto connection), EndpointEngine (in-process WSGI transport).
+Engines covered: LocalEngine (end to end) and EventhouseEngine (generated KQL and parsing
+through a fake Kusto connection).
 """
 import asyncio
 import json
 import math
 import os
 import random
+import re
 import subprocess
 import sys
 import time
@@ -20,7 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, ".."))
 warnings.filterwarnings("ignore", category=UserWarning)
 
-from fabric_search import (IndexDocumentsBatch, FeatureNotSupportedError, SearchClient,
+from fabric_search import (FeatureNotSupportedError, SearchClient,
                            ResourceNotFoundError, ClientAuthenticationError,
                            HttpResponseError)
 from fabric_search._engines.engine import EventhouseEngine, LocalEngine  # noqa: E402
@@ -30,14 +30,11 @@ from fabric_search._engines.kusto import vector_literal  # noqa: E402
 from fabric_search.identity import AccessToken, OnBehalfOf, StaticTokenCredential, TokenCache
 from fabric_search.indexes import SearchIndexClient  # noqa: E402
 from fabric_search.indexes._index_client import create_commands, validate_index  # noqa: E402
-from fabric_search.indexes.models import (AnalyzeTextOptions, FabricRerankerParameters, HnswAlgorithmConfiguration, HnswParameters,
-                                          MagnitudeScoringFunction, MagnitudeScoringParameters, ScoringProfile,
+from fabric_search.indexes.models import (AzureOpenAIVectorizer, RerankerOptions, ScoringFunction, ScoringProfile,
                                           SearchableField, SearchField, SearchFieldDataType, SearchIndex,
-                                          SemanticConfiguration, SemanticField, SemanticPrioritizedFields,
-                                          SemanticSearch, SimpleField, SynonymMap, VectorSearch, VectorSearchProfile,
-                                          AzureOpenAIVectorizer, AzureOpenAIVectorizerParameters, hnsw_to_effort)
-from fabric_search.models import (HybridSearch, VectorFilterMode, VectorizableImageUrlQuery, VectorizableTextQuery,
-                                  VectorizedQuery, VectorSimilarityThreshold)
+                                          SemanticConfiguration, SimpleField, SynonymMap, VectorCompression,
+                                          VectorField, VectorSearchProfile)
+from fabric_search.models import VectorQuery
 
 DIM, N, CLUSTERS = 32, 3000, 24
 WORDS = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet", "kilo", "lima"]
@@ -48,17 +45,13 @@ def make_index(name="docs", semantic=True):
               SearchableField(name="title"), SearchableField(name="content"),
               SimpleField(name="category", type=SearchFieldDataType.String, filterable=True, facetable=True),
               SimpleField(name="year", type=SearchFieldDataType.Int32, filterable=True, sortable=True),
-              SearchField(name="contentVector", type=SearchFieldDataType.Collection(SearchFieldDataType.Single),
-                          searchable=True, vector_search_dimensions=DIM, vector_search_profile_name="p1")]
-    vs = VectorSearch(profiles=[VectorSearchProfile(name="p1", algorithm_configuration_name="hnsw1", vectorizer_name="aoai")],
-                      algorithms=[HnswAlgorithmConfiguration(name="hnsw1", parameters=HnswParameters(ef_search=500))],
-                      vectorizers=[AzureOpenAIVectorizer(vectorizer_name="aoai", parameters=AzureOpenAIVectorizerParameters(
-                          resource_url="https://x.openai.azure.com", deployment_name="emb", model_name="text-embedding-3-small"))])
-    ss = SemanticSearch(configurations=[SemanticConfiguration(
-        name="sem", prioritized_fields=SemanticPrioritizedFields(title_field=SemanticField(field_name="title"),
-                                                                 content_fields=[SemanticField(field_name="content")]),
-        fabric_reranker=FabricRerankerParameters(kind="webApi", url="https://rerank.example/score", window=20))]) if semantic else None
-    return SearchIndex(name=name, fields=fields, vector_search=vs, semantic_search=ss)
+              VectorField(name="contentVector", dimensions=DIM, profile="p1")]
+    vectorizer = AzureOpenAIVectorizer(endpoint="https://x.openai.azure.com", deployment="emb",
+                                       model="text-embedding-3-small")
+    sem = SemanticConfiguration(name="sem", title_field="title", content_fields=["content"],
+                                reranker=RerankerOptions(kind="webApi", url="https://rerank.example/score", window=20))
+    return SearchIndex(name=name, fields=fields, semantic_configurations=[sem] if semantic else [],
+                       vector_profiles=[VectorSearchProfile(name="p1", vectorizer=vectorizer, search_effort="accurate")])
 
 
 def make_docs(seed=7):
@@ -144,7 +137,8 @@ class FakeKusto:
             kind = csl.split('kind = "')[1].split('"')[0]
             name = csl.split('name = "')[1].split('"')[0]
             payload = csl.split("parse_json(@'")[1].rsplit("'), etag", 1)[0].replace("''", "'")
-            etag = csl.split('etag = "')[1].split('"')[0] if 'etag = "' in csl else "e"
+            etag = re.search(r'etag = "((?:[^"\\]|\\.)*)"', csl)
+            etag = etag.group(1).replace('\\"', '"') if etag else "e"
             self.registry.append({"kind": kind, "name": name, "definition": json.loads(payload), "etag": etag,
                                   "deleted": "deleted = true" in csl})
         return [[]]
@@ -155,12 +149,12 @@ class FakeKusto:
 
 class TestImportAndModels(unittest.TestCase):
     def test_invalid_reranker_config_is_rejected_before_search(self):
-        params = FabricRerankerParameters
+        params = RerankerOptions
         configs = (
-            (params(), "needs resource_url and deployment_name"),
+            (params(kind="azureOpenAIChat"), "needs endpoint and deployment"),
             (params(kind="webApi"), "needs url"),
             (params(kind="webApi", url="/score"), "must use https"),
-            (params(kind="cascade", stages=[params(window=5)]), "needs resource_url and deployment_name"),
+            (params(kind="cascade", stages=[params(kind="azureOpenAIChat", window=5)]), "needs endpoint and deployment"),
             (params(kind="feature", cache_size=-1), "cache_size"),
             (params(kind="cascade", cache_size=10, stages=[
                 params(kind="feature", window=5, cache_size=-1)]), "cache_size"),
@@ -168,11 +162,11 @@ class TestImportAndModels(unittest.TestCase):
         for config, message in configs:
             with self.subTest(config=config):
                 idx, rows = ordered_fixture()
-                idx.semantic_search.configurations[0].fabric_reranker = config
+                idx.semantic_configurations[0].reranker = config
                 idx.field("title").synonym_map_names = ["fruit"]
                 engine = LocalEngine(idx, rows, synonym_maps=[SynonymMap(name="fruit", synonyms=["apple, pome"])])
                 send = Mock()
-                with (SearchClient("memory://", "docs", None, fabric_engine=engine, transport=send) as client,
+                with (SearchClient(None, "docs", engine=engine, transport=send) as client,
                       patch.object(client._rt, "resolve_policy", wraps=client._rt.resolve_policy) as resolve,
                       patch.object(engine, "synonym_maps", wraps=engine.synonym_maps) as synonyms):
                     with self.assertRaisesRegex(ValueError, message):
@@ -183,15 +177,15 @@ class TestImportAndModels(unittest.TestCase):
                 self.assertEqual(engine.counter.get("search", 0), 0)
 
     def test_reranker_cache_zero_overrides_cascade_default(self):
-        params = FabricRerankerParameters
+        params = RerankerOptions
         for size, sends in ((0, 2), (None, 1), (2, 1)):
             with self.subTest(size=size):
                 idx = make_index()
-                idx.semantic_search.configurations[0].fabric_reranker = params(kind="cascade", cache_size=5, stages=[
+                idx.semantic_configurations[0].reranker = params(kind="cascade", cache_size=5, stages=[
                     params(kind="webApi", url="https://rank.example/score", cache_size=size)])
                 engine = LocalEngine(idx, [{"id": "a", "title": "apple", "content": "apple"}])
                 send = Mock(return_value=Response(200, {}, b'{"scores":[3]}'))
-                with SearchClient("memory://", "docs", None, fabric_engine=engine, transport=send) as client:
+                with SearchClient(None, "docs", engine=engine, transport=send) as client:
                     for _ in range(2):
                         rows = list(client.search("apple", query_type="semantic"))
                         self.assertEqual([r["@search.reranker_score"] for r in rows], [3])
@@ -199,17 +193,16 @@ class TestImportAndModels(unittest.TestCase):
 
     def test_selected_semantic_config_only_and_trusted_override(self):
         idx, docs = ordered_fixture()
-        other = SemanticConfiguration(name="other", prioritized_fields=SemanticPrioritizedFields(
-            content_fields=[SemanticField(field_name="title")]),
-            fabric_reranker=FabricRerankerParameters(kind="feature", cache_size=0))
-        idx.semantic_search.configurations.append(other)
-        idx.semantic_search.configurations[0].fabric_reranker = FabricRerankerParameters(kind="webApi")
+        other = SemanticConfiguration(name="other", content_fields=["title"],
+            reranker=RerankerOptions(kind="feature", cache_size=0))
+        idx.semantic_configurations.append(other)
+        idx.semantic_configurations[0].reranker = RerankerOptions(kind="webApi")
         engine = LocalEngine(idx, docs)
         send = Mock()
-        with SearchClient("memory://", "docs", None, fabric_engine=engine, transport=send) as client:
+        with SearchClient(None, "docs", engine=engine, transport=send) as client:
             self.assertTrue(list(client.search("apple", query_type="semantic", semantic_configuration_name="other")))
         override = Mock(side_effect=overlap_reranker)
-        with SearchClient("memory://", "docs", None, fabric_engine=engine, reranker=override,
+        with SearchClient(None, "docs", engine=engine, reranker=override,
                           transport=send) as client:
             self.assertTrue(list(client.search("apple", query_type="semantic")))
         override.assert_called_once()
@@ -219,33 +212,32 @@ class TestImportAndModels(unittest.TestCase):
     def test_every_search_option_runs_without_opt_in(self):
         idx, rows = ordered_fixture()
         idx.scoring_profiles = [ScoringProfile(name="boost", functions=[
-            MagnitudeScoringFunction(field_name="priority", boost=2,
-                                     parameters=MagnitudeScoringParameters(boosting_range_start=0,
-                                                                           boosting_range_end=10))])]
+            ScoringFunction(kind="magnitude", field_name="priority", boost=2, boosting_range_start=0,
+                            boosting_range_end=10)])]
         engine = LocalEngine(idx, rows)
         vector = [1, 0] + [0] * (DIM - 2)
         embed = Mock(return_value=vector)
         image = Mock(return_value=vector)
         rerank = Mock(side_effect=overlap_reranker)
         llm = Mock(return_value='{"queries":["pear"],"answers":[]}')
-        opts = dict(fabric_engine=engine, vectorizer=embed, image_vectorizer=image, reranker=rerank, fabric_llm=llm)
+        opts = dict(engine=engine, vectorizer=embed, image_vectorizer=image, reranker=rerank, chat_model=llm)
         cases = (
             ("scoring_profile", {"scoring_profile": "boost"}),
-            ("query_type=full", {"query_type": "FULL"}),
+            ("query_type=full", {"query_type": "full"}),
             ("query_type=full", {"filter": "not search.ismatch('title:pear','title','full')"}),
-            ("query_type=full", {"vector_queries": [VectorizedQuery(vector=vector,
-                                  filter_override="search.ismatch('title:apple','title','full')")]}),
-            ("semantic_reranking", {"query_type": "Semantic"}),
+            ("query_type=full", {"vector_queries": [VectorQuery(vector=vector,
+                                  filter="search.ismatch('title:apple','title','full')")]}),
+            ("semantic_reranking", {"query_type": "semantic"}),
             ("semantic_captions", {"query_type": "semantic", "query_caption": "extractive"}),
             ("semantic_answers", {"query_type": "semantic", "query_answer": "extractive"}),
             ("query_speller", {"query_speller": "lexicon"}),
             ("query_rewrites", {"query_type": "semantic", "query_rewrites": "generative|count-1"}),
             ("query_rewrites", {"query_type": "semantic", "vector_queries": [
-                VectorizableTextQuery(text="apple", query_rewrites="generative")]}),
-            ("vectorizable_text_query", {"vector_queries": [VectorizableTextQuery(text="apple")]}),
-            ("vectorizable_image_query", {"vector_queries": [VectorizableImageUrlQuery(url="https://images.example/a")]}),
+                VectorQuery(text="apple", query_rewrites="generative")]}),
+            ("vectorizable_text_query", {"vector_queries": [VectorQuery(text="apple")]}),
+            ("vectorizable_image_query", {"vector_queries": [VectorQuery(image_url="https://images.example/a")]}),
         )
-        with SearchClient("memory://", "docs", None, **opts) as on:
+        with SearchClient(None, "docs", None, **opts) as on:
             for name, request in cases:
                 with self.subTest(feature=name):
                     self.assertTrue(list(on.search("apple", top=2, **request)))
@@ -267,14 +259,12 @@ class TestImportAndModels(unittest.TestCase):
         back = SearchIndex.from_json(json.loads(json.dumps(idx.to_json())))
         self.assertEqual(back.to_json(), idx.to_json())
         self.assertTrue(back.field("contentVector").is_vector)
-        self.assertEqual(hnsw_to_effort(50), "fast")
-        self.assertEqual(hnsw_to_effort(500), "accurate")
-        cmds = create_commands(idx, table_exists=False)
+        cmds = create_commands(idx, None)
         self.assertIn("contentVector:dynamic", cmds[0])
         self.assertIn("year:int", cmds[0])
         self.assertTrue(any("Vector16" in c for c in cmds))
         self.assertTrue(any("ingestion json mapping" in c for c in cmds))
-        self.assertFalse(any(".create-merge" in c for c in create_commands(idx, table_exists=True)))
+        self.assertFalse(any(".create-merge" in c for c in create_commands(idx, {f.name for f in idx.fields})))
 
     def test_validation_and_feature_registry(self):
         idx = make_index()
@@ -310,7 +300,7 @@ class TestLocalEngineEndToEnd(unittest.TestCase):
                                                  ("e", "apple", "excluded", ["all"]))]
         engine = LocalEngine(idx, rows)
         base = build_plan(idx, "apple", max_window=1, top=1, order_by="id",
-                          hybrid_search=HybridSearch(max_text_recall_size=1),
+                          max_text_recall=1,
                           filter="category ne 'excluded'", facets=["category"], include_total_count=True)
         base.security = Principals(("owners",), ("test",))
         for word, keys in (("apple", {"a", "b"}), ("pear", {"a", "b", "c"})):
@@ -340,38 +330,35 @@ class TestLocalEngineEndToEnd(unittest.TestCase):
 
     def test_recall_caps_preserve_independent_limits_and_reject_invalid_types(self):
         from fabric_search._query.plan_builder import build_plan
-        from fabric_search.indexes.models import RescoringOptions, ScalarQuantizationCompression
 
         idx = make_index()
-        local = SearchClient("memory://", "docs", None, fabric_engine=LocalEngine(idx))
+        local = SearchClient(None, "docs", engine=LocalEngine(idx))
         conn = FakeKusto()
-        direct = SearchClient("memory://", "docs", None, index_definition=idx, fabric_engine=EventhouseEngine(conn))
+        direct = SearchClient(None, "docs", None, index_definition=idx, engine=EventhouseEngine(conn))
         for client in (local, direct):
             for value in (0, -1, True, "5", 1.5, 1001):
                 with self.subTest(value=value), self.assertRaisesRegex(ValueError, "k_nearest_neighbors"):
-                    client.search("apple", vector_queries=[VectorizedQuery(vector=[0.1] * DIM,
+                    client.search("apple", vector_queries=[VectorQuery(vector=[0.1] * DIM,
                                                                            k_nearest_neighbors=value)])
             for value in (0, False, "5", 5.0, 10001):
-                with self.subTest(value=value), self.assertRaisesRegex(ValueError, "max_text_recall_size"):
-                    client.search("apple", hybrid_search=HybridSearch(max_text_recall_size=value))
+                with self.subTest(value=value), self.assertRaisesRegex(ValueError, "max_text_recall"):
+                    client.search("apple", max_text_recall=value)
         self.assertEqual(conn.queries, [])
         req = dict(order_by="year", top=1, filter="year ge 2020", vector_filter_mode="postFilter",
-                   hybrid_search=HybridSearch(max_text_recall_size=10_000),
-                   vector_queries=[VectorizedQuery(vector=[0.1] * DIM, k_nearest_neighbors=1000)])
+                   max_text_recall=10_000,
+                   vector_queries=[VectorQuery(vector=[0.1] * DIM, k_nearest_neighbors=1000)])
         plan = build_plan(idx, "apple", max_window=4, **req)
         self.assertEqual((plan.rank_pool, plan.vectors[0].k, plan.text.k), (4, 1000, 10_000))
         self.assertEqual(plan.vectors[0].candidate_limit("postFilter", True), 5000)
         self.assertEqual(plan.vectors[0].candidate_limit("strictPostFilter", True), 1000)
-        idx.vector_search.compressions = [ScalarQuantizationCompression(
-            compression_name="scalar", rescoring_options=RescoringOptions(default_oversampling=51))]
-        idx.vector_search.profiles[0].compression_name = "scalar"
+        idx.vector_profiles[0].compression = VectorCompression(oversampling=51)
         for client in (local, direct):
             for value in (None, 50.0001, True, "5", float("inf")):
                 with self.subTest(value=value), self.assertRaises(ValueError):
-                    client.search(vector_queries=[VectorizedQuery(vector=[0.1] * DIM, k_nearest_neighbors=1000,
+                    client.search(vector_queries=[VectorQuery(vector=[0.1] * DIM, k_nearest_neighbors=1000,
                                                                    oversampling=value)])
         self.assertFalse(conn.queries)
-        leg = VectorizedQuery(vector=[0.1] * DIM, k_nearest_neighbors=1000, oversampling=50)
+        leg = VectorQuery(vector=[0.1] * DIM, k_nearest_neighbors=1000, oversampling=50)
         self.assertEqual(build_plan(idx, vector_queries=[leg]).vectors[0].candidate_limit("preFilter", False), 50_000)
 
     def test_ordered_browse_pages_match_single_window(self):
@@ -383,11 +370,11 @@ class TestLocalEngineEndToEnd(unittest.TestCase):
         engine = LocalEngine(idx, rows)
         query = dict(order_by=["priority desc", "id asc"], filter="category eq 'visible'",
                      select=["id"], include_total_count=True, facets=["category"])
-        with SearchClient("memory://", "docs", None, fabric_engine=engine) as client:
+        with SearchClient(None, "docs", engine=engine) as client:
             oracle = order_oracle([r for r in rows if r["owners"]])
             self.assertEqual(oracle, ["d", "e", "b", "c", "a"])
             self.assertEqual([r["id"] for r in client.search("*", top=5, **query)], oracle)
-            paged = client.search("*", skip=1, top=3, fabric_page_size=2, **query)
+            paged = client.search("*", skip=1, top=3, page_size=2, **query)
             pages = [list(p) for p in paged.by_page()]
             self.assertEqual([[r["id"] for r in p] for p in pages], [["e", "b"], ["c"]])
             self.assertEqual([r["id"] for r in paged], oracle[1:4])
@@ -405,26 +392,26 @@ class TestLocalEngineEndToEnd(unittest.TestCase):
         query = dict(order_by="priority desc", filter="category eq 'visible'", select=["id"],
                      include_total_count=True, facets=["category"])
         v = [1, 0] + [0] * (DIM - 2)
-        with SearchClient("memory://", "docs", None, fabric_engine=LocalEngine(idx, rows), max_window=5) as client:
-            for text, vectors in (("apple", []), (None, [VectorizedQuery(vector=v, exhaustive=True)]),
-                                  (None, [VectorizedQuery(vector=v)]), ("apple", [VectorizedQuery(vector=v)])):
+        with SearchClient(None, "docs", engine=LocalEngine(idx, rows), max_window=5) as client:
+            for text, vectors in (("apple", []), (None, [VectorQuery(vector=v, exhaustive=True)]),
+                                  (None, [VectorQuery(vector=v)]), ("apple", [VectorQuery(vector=v)])):
                 for page_size in (1, 2, 5):
                     with self.subTest(text=text, vectors=vectors, page_size=page_size):
                         pager = client.search(text, vector_queries=vectors, top=3, skip=1,
-                                              fabric_page_size=page_size, **query)
+                                              page_size=page_size, **query)
                         self.assertEqual([r["id"] for r in pager], ["e", "b", "c"])
                         self.assertEqual([h["rank"] for h in pager._res.hits], [1, 2, 3, 4])
                         self.assertEqual(pager.get_count(), 5)
                         self.assertEqual(pager.get_facets()["category"], [{"value": "visible", "count": 5}])
             for exhaustive in (False, True):
-                vector = VectorizedQuery(vector=v, k_nearest_neighbors=2, exhaustive=exhaustive)
+                vector = VectorQuery(vector=v, k_nearest_neighbors=2, exhaustive=exhaustive)
                 p = client.search(vector_queries=[vector], top=2, **query)
                 self.assertEqual([r["id"] for r in p], ["b", "a"], "vector ties cut at id, not insertion order")
                 self.assertEqual(p.get_count(), 2)
-            p = client.search("apple", top=2, hybrid_search=HybridSearch(max_text_recall_size=2), **query)
+            p = client.search("apple", top=2, max_text_recall=2, **query)
             self.assertEqual([r["id"] for r in p], ["b", "a"])
             self.assertEqual(p.get_count(), 5, "keyword totals count matches, not recalled hits")
-            empty = client.search("apple", skip=4, top=1, hybrid_search=HybridSearch(max_text_recall_size=2), **query)
+            empty = client.search("apple", skip=4, top=1, max_text_recall=2, **query)
             self.assertEqual(list(empty), [])
             self.assertEqual(empty.get_count(), 5)
 
@@ -433,14 +420,14 @@ class TestLocalEngineEndToEnd(unittest.TestCase):
         rows[0]["title"] = "apple pear"
         rows[0]["year"] = 2025
         idx.scoring_profiles = [ScoringProfile(name="boost", functions=[
-            MagnitudeScoringFunction(field_name="year", boost=10, parameters=MagnitudeScoringParameters(
-                boosting_range_start=2020, boosting_range_end=2025))])]
+            ScoringFunction(kind="magnitude", field_name="year", boost=10, boosting_range_start=2020,
+                            boosting_range_end=2025)])]
         engine = LocalEngine(idx, rows)
-        with SearchClient("memory://", "docs", None, fabric_engine=engine, reranker=overlap_reranker) as client:
+        with SearchClient(None, "docs", engine=engine, reranker=overlap_reranker) as client:
             for options in ({"query_type": "semantic", "semantic_query": "pear"}, {"scoring_profile": "boost"}):
                 with self.subTest(options=options):
                     p = client.search("apple", top=3, order_by="priority desc", select=["id"],
-                                      filter="category eq 'visible'", fabric_page_size=1, **options)
+                                      filter="category eq 'visible'", page_size=1, **options)
                     self.assertEqual([r["id"] for r in p], ["d", "e", "c"])
                     self.assertTrue(p._res.order_applied)
             self.assertEqual(engine.counter["fetch"], 0)
@@ -450,24 +437,21 @@ class TestLocalEngineEndToEnd(unittest.TestCase):
         from fabric_search._engines.kql import build_search, Names
         idx = make_index(semantic=False)
         for field, metric in (("distance", "euclidean"), ("magnitude", "dotProduct")):
-            idx.vector_search.algorithms.append(HnswAlgorithmConfiguration(
-                name=field, parameters=HnswParameters(metric=metric)))
-            idx.vector_search.profiles.append(VectorSearchProfile(name=field, algorithm_configuration_name=field))
-            idx.fields.append(SearchField(name=field, type="Collection(Edm.Single)", searchable=True,
-                                          vector_search_dimensions=2, vector_search_profile_name=field))
+            idx.vector_profiles.append(VectorSearchProfile(name=field, metric=metric))
+            idx.fields.append(VectorField(name=field, dimensions=2, profile=field))
         eng = LocalEngine(idx, [{"id": "near", "distance": [1e8 + 1, 1e8], "magnitude": [1, 0]},
                                 {"id": "far", "distance": [1e8 + 2, 1e8], "magnitude": [4, 0]}])
-        with SearchClient("memory://", "docs", None, fabric_engine=eng) as c:
+        with SearchClient(None, "docs", engine=eng) as c:
             for field, vector, expected in (("distance", [1e8, 1e8], ["near", "far"]),
                                             ("magnitude", [1, 0], ["far", "near"]),
                                             ("contentVector", [1] * DIM, [])):
-                results = list(c.search(vector_queries=[VectorizedQuery(vector=vector, fields=field, exhaustive=True)]))
+                results = list(c.search(vector_queries=[VectorQuery(vector=vector, fields=field, exhaustive=True)]))
                 self.assertEqual([r["id"] for r in results], expected)
-            hits = list(c.search(vector_queries=[VectorizedQuery(vector=[1, 0], fields="magnitude")]))
+            hits = list(c.search(vector_queries=[VectorQuery(vector=[1, 0], fields="magnitude")]))
             self.assertEqual([doc["@search.score"] for doc in hits], [4, 1])
         plan = build_plan(idx, None, vector_queries=[
-            VectorizedQuery(vector=[1, 0], fields="distance,magnitude"),
-            VectorizedQuery(vector=[0, 1], fields="magnitude")])
+            VectorQuery(vector=[1, 0], fields="distance,magnitude"),
+            VectorQuery(vector=[0, 1], fields="magnitude")])
         names = {f: Names(idx.table, "id", f) for f in ("distance", "magnitude")}
         _, params = build_search(plan, names, {})
         self.assertEqual(list(params), ["fvs_q_v0", "fvs_q_v1", "fvs_q_v2"])
@@ -477,9 +461,9 @@ class TestLocalEngineEndToEnd(unittest.TestCase):
         cls.docs, cls.centers = make_docs()
         cls.index = make_index()
         cls.engine = LocalEngine(cls.index, cls.docs, nprobe=8)
-        cls.client = SearchClient("memory://local", "docs", None, fabric_engine=cls.engine,
+        cls.client = SearchClient("memory://local", "docs", None, engine=cls.engine,
                                   vectorizer=hashing_vectorizer, reranker=overlap_reranker, page_size=10)
-        cls.preview_client = SearchClient("memory://local", "docs", None, fabric_engine=cls.engine,
+        cls.full_client = SearchClient("memory://local", "docs", None, engine=cls.engine,
                                           vectorizer=hashing_vectorizer, reranker=overlap_reranker, page_size=10)
 
     def test_vector_search_items_and_recall(self):
@@ -487,7 +471,7 @@ class TestLocalEngineEndToEnd(unittest.TestCase):
         recalls = []
         for t in range(10):
             qv = [x + rnd.gauss(0, 0.5) for x in self.centers[t]]
-            res = list(self.client.search(None, vector_queries=[VectorizedQuery(vector=qv, k_nearest_neighbors=10,
+            res = list(self.client.search(None, vector_queries=[VectorQuery(vector=qv, k_nearest_neighbors=10,
                                                                                 fields="contentVector")], top=10))
             self.assertEqual(len(res), 10)
             self.assertNotIn("contentVector", res[0])          # vectors only when selected
@@ -498,15 +482,15 @@ class TestLocalEngineEndToEnd(unittest.TestCase):
         self.assertGreaterEqual(sum(recalls) / len(recalls), 0.9)
 
     def test_vectorizable_text_query_uses_vectorizer(self):
-        res = list(self.preview_client.search(
-            None, vector_queries=[VectorizableTextQuery(text="hello", k_nearest_neighbors=5)], top=5))
+        res = list(self.full_client.search(
+            None, vector_queries=[VectorQuery(text="hello", k_nearest_neighbors=5)], top=5))
         self.assertEqual(len(res), 5)
 
     def test_prefilter_and_threshold(self):
         qv = self.centers[2]
-        res = list(self.client.search(None, vector_queries=[VectorizedQuery(
-            vector=qv, k_nearest_neighbors=20, threshold=VectorSimilarityThreshold(value=0.5))],
-            filter="category eq 'docs' and year ge 2022", vector_filter_mode=VectorFilterMode.PRE_FILTER,
+        res = list(self.client.search(None, vector_queries=[VectorQuery(
+            vector=qv, k_nearest_neighbors=20, min_similarity=0.5)],
+            filter="category eq 'docs' and year ge 2022", vector_filter_mode="preFilter",
             select=["id", "category", "year"], top=20))
         self.assertTrue(res)
         for r in res:
@@ -514,10 +498,10 @@ class TestLocalEngineEndToEnd(unittest.TestCase):
             self.assertGreaterEqual(r["year"], 2022)
             self.assertGreaterEqual(r["@search.score"], 0.5)
         with self.assertRaises(Exception):
-            list(self.client.search(None, vector_queries=[VectorizedQuery(vector=qv)], filter="title eq 'x'"))
+            list(self.client.search(None, vector_queries=[VectorQuery(vector=qv)], filter="title eq 'x'"))
 
     def test_hybrid_rrf(self):
-        res = list(self.client.search("alpha delta", vector_queries=[VectorizedQuery(vector=self.centers[0],
+        res = list(self.client.search("alpha delta", vector_queries=[VectorQuery(vector=self.centers[0],
                                                                                     k_nearest_neighbors=50)], top=10))
         self.assertEqual(len(res), 10)
         self.assertLessEqual(res[0]["@search.score"], 2 / 61 + 1e-9)      # RRF scale, like AI Search hybrid
@@ -526,7 +510,7 @@ class TestLocalEngineEndToEnd(unittest.TestCase):
 
     def test_paging_one_search_then_lookups_and_continuation(self):
         self.engine.counter.update(search=0, fetch=0)
-        paged = self.client.search(None, vector_queries=[VectorizedQuery(vector=self.centers[3], k_nearest_neighbors=30)],
+        paged = self.client.search(None, vector_queries=[VectorQuery(vector=self.centers[3], k_nearest_neighbors=30)],
                                    top=30, include_total_count=True)
         pages = paged.by_page()
         first = list(next(pages))
@@ -535,26 +519,26 @@ class TestLocalEngineEndToEnd(unittest.TestCase):
         self.assertEqual(paged.get_count(), 30)
         self.assertEqual(self.engine.counter["search"], 1)
         # resume in a "new request" from the token: no new search, only a document lookup
-        resumed = self.client.search(None, vector_queries=[VectorizedQuery(vector=self.centers[3])], top=30)
+        resumed = self.client.search(None, vector_queries=[VectorQuery(vector=self.centers[3])], top=30)
         rest = [list(p) for p in resumed.by_page(continuation_token=token)]
         self.assertEqual([len(p) for p in rest], [10, 10])
         self.assertEqual(self.engine.counter["search"], 1)
         all_ids = [r["id"] for r in first] + [r["id"] for p in rest for r in p]
         self.assertEqual(len(set(all_ids)), 30)
-        direct = [r["id"] for r in self.client.search(None, vector_queries=[VectorizedQuery(
+        direct = [r["id"] for r in self.client.search(None, vector_queries=[VectorQuery(
             vector=self.centers[3], k_nearest_neighbors=30)], top=30)]
         self.assertEqual(all_ids, direct)
 
     def test_semantic_rerank(self):
-        res = list(self.preview_client.search(
+        res = list(self.full_client.search(
             "alpha bravo", query_type="semantic", semantic_configuration_name="sem",
-            vector_queries=[VectorizableTextQuery(text="alpha bravo", k_nearest_neighbors=30)], top=10))
+            vector_queries=[VectorQuery(text="alpha bravo", k_nearest_neighbors=30)], top=10))
         rr = [r["@search.reranker_score"] for r in res]
         self.assertTrue(all(x is not None for x in rr))
         self.assertEqual(rr, sorted(rr, reverse=True))
 
     def test_order_by(self):
-        res = list(self.client.search(None, vector_queries=[VectorizedQuery(vector=self.centers[5], k_nearest_neighbors=20)],
+        res = list(self.client.search(None, vector_queries=[VectorQuery(vector=self.centers[5], k_nearest_neighbors=20)],
                                       order_by=["year desc"], top=20, select="id,year"))
         years = [r["year"] for r in res]
         self.assertEqual(years, sorted(years, reverse=True))
@@ -563,13 +547,13 @@ class TestLocalEngineEndToEnd(unittest.TestCase):
         r = self.client.search("alpha", facets=["category"], highlight_fields="content", top=5)
         self.assertEqual(sum(f["count"] for f in r.get_facets()["category"]), r.get_count() or
                          sum(f["count"] for f in r.get_facets()["category"]))
-        self.assertTrue(list(self.preview_client.search("title:alpha AND content:bravo~1", query_type="full", top=3)))
+        self.assertTrue(list(self.full_client.search("title:alpha AND content:bravo~1", query_type="full", top=3)))
         with self.assertRaises(ValueError):                      # answers need semantic ranking, like AI Search
             list(self.client.search("alpha", query_answer="extractive"))
         with self.assertRaises(ValueError):                      # no suggester defined on this index
             self.client.suggest("al", "sg")
         with self.assertRaises(ValueError):                      # image queries need a multimodal vectorizer
-            list(self.client.search(None, vector_queries=[VectorizableImageUrlQuery(url="https://x/y.png")]))
+            list(self.client.search(None, vector_queries=[VectorQuery(image_url="https://x/y.png")]))
         with self.assertRaises(TypeError):
             self.client.search("alpha", not_a_real_kwarg=1)
 
@@ -579,7 +563,7 @@ class TestLocalWrites(unittest.TestCase):
         docs, self.centers = make_docs()
         self.index = make_index(semantic=False)
         self.engine = LocalEngine(self.index, docs[:500])
-        self.client = SearchClient("memory://", "docs", None, fabric_engine=self.engine)
+        self.client = SearchClient(None, "docs", engine=self.engine)
 
     def test_upload_normalises_merge_delete(self):
         r = self.client.upload_documents([{"id": "n1", "title": "new", "contentVector": [3.0] + [0.0] * (DIM - 1)}])
@@ -595,13 +579,10 @@ class TestLocalWrites(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.client.upload_documents([{"id": "bad", "contentVector": [1.0, 2.0]}])
 
-    def test_batch_and_buffered_sender(self):
-        b = IndexDocumentsBatch()
-        b.add_upload_actions([{"id": "b1", "title": "x", "contentVector": [1.0] * DIM}])
-        b.add_delete_actions({"id": "d0"})
-        res = self.client.index_documents(b)
-        self.assertEqual(len(res), 2)
-        self.assertEqual(self.client.get_document_count(), 500 - 1 + 1)
+    def test_mixed_writes_change_the_count(self):
+        self.client.upload_documents([{"id": "b1", "title": "x", "contentVector": [1.0] * DIM}])
+        self.client.delete_documents([{"id": "d0"}, {"id": "d1"}])
+        self.assertEqual(self.client.get_document_count(), 500 + 1 - 2)
 
 
 def _state():
@@ -619,15 +600,12 @@ def state_row(payload=None, stamp="2026-12-20T05:10:00.1234567", **row):
 class TestEventhouseEngine(unittest.TestCase):
 
     def test_incompatible_generation_blocks_sidecars_for_regular_and_compressed_legs(self):
-        from fabric_search.indexes.models import ScalarQuantizationCompression
-
         for compressed in (False, True):
             for mismatch in ({"dim": DIM + 1}, {"metric": "euclidean"}):
                 with self.subTest(compressed=compressed, mismatch=mismatch):
                     idx = make_index()
                     if compressed:
-                        idx.vector_search.compressions = [ScalarQuantizationCompression(compression_name="scalar")]
-                        idx.vector_search.profiles[0].compression_name = "scalar"
+                        idx.vector_profiles[0].compression = VectorCompression()
 
                     def respond(csl, params):
                         if "VecState" in csl:
@@ -638,21 +616,21 @@ class TestEventhouseEngine(unittest.TestCase):
                         return [[], [{"_ambiguous": 0}]]
 
                     conn = FakeKusto(respond)
-                    client = SearchClient("memory://", "docs", None, index_definition=idx,
-                                          fabric_engine=EventhouseEngine(conn))
+                    client = SearchClient(None, "docs", None, index_definition=idx,
+                                          engine=EventhouseEngine(conn))
                     with self.assertRaisesRegex(HttpResponseError, "generation dimension or metric"):
-                        list(client.search(vector_queries=[VectorizedQuery(vector=[0.1] * DIM)], top=1))
+                        list(client.search(vector_queries=[VectorQuery(vector=[0.1] * DIM)], top=1))
                     self.assertEqual(len(conn.queries), 1)
                     self.assertIn("VecState", conn.queries[0][0])
-                    list(client.search(vector_queries=[VectorizedQuery(vector=[0.1] * DIM, exhaustive=True)], top=1))
+                    list(client.search(vector_queries=[VectorQuery(vector=[0.1] * DIM, exhaustive=True)], top=1))
                     self.assertEqual(len(conn.queries), 2)
 
     def test_datetime_fallback_keeps_seventh_digit_in_both_directions_and_single_pages(self):
         idx = make_index()
         idx.fields.append(SimpleField(name="occurred", type="Edm.DateTimeOffset", sortable=True))
         idx.scoring_profiles = [ScoringProfile(name="boost", functions=[
-            MagnitudeScoringFunction(field_name="year", boost=2, parameters=MagnitudeScoringParameters(
-                boosting_range_start=2020, boosting_range_end=2025))])]
+            ScoringFunction(kind="magnitude", field_name="year", boost=2, boosting_range_start=2020,
+                            boosting_range_end=2025)])]
         rows = [{"id": i, "title": "apple", "content": "apple", "year": 2024, "occurred": ts}
                 for i, ts in (("a", "2026-01-01T00:00:00.1234568+0000"),
                               ("b", "2026-01-01T01:30:00.1234567+0130"),
@@ -666,17 +644,17 @@ class TestEventhouseEngine(unittest.TestCase):
             return [inline, [{"_ambiguous": 0}]]
 
         for engine in (LocalEngine(idx, rows), EventhouseEngine(FakeKusto(respond))):
-            c = SearchClient("memory://", "docs", None, fabric_engine=engine, index_definition=idx,
+            c = SearchClient(None, "docs", engine=engine, index_definition=idx,
                              reranker=overlap_reranker)
             for options in ({"query_type": "semantic"}, {"scoring_profile": "boost"}):
                 expected_asc = ["b", "a", "c", "e", "f", "d"]
                 for direction, expected in (("asc", expected_asc), ("desc", expected_asc[::-1])):
                     with self.subTest(engine=type(engine).__name__, options=options, direction=direction):
                         p = c.search("apple", order_by=f"occurred {direction}", select=["id"],
-                                     fabric_page_size=1, top=len(expected), **options)
+                                     page_size=1, top=len(expected), **options)
                         self.assertEqual([[r["id"] for r in page] for page in p.by_page()], [[i] for i in expected])
                         first = list(c.search("apple", order_by=f"occurred {direction}", select=["id"],
-                                              fabric_page_size=1, top=1, **options))
+                                              page_size=1, top=1, **options))
                         self.assertEqual([r["id"] for r in first], expected[:1])
 
     def test_ivf_cut_requires_current_vector_assignment_before_scoring(self):
@@ -716,14 +694,14 @@ class TestEventhouseEngine(unittest.TestCase):
                     idx, _ = ordered_fixture()
                     engine = EventhouseEngine(FakeKusto(respond))
                     plan = build_plan(idx, filter=predicate, vector_filter_mode=mode, top=1, select=["id"],
-                                      vector_queries=[VectorizedQuery(vector=[0.1] * DIM, k_nearest_neighbors=1)])
+                                      vector_queries=[VectorQuery(vector=[0.1] * DIM, k_nearest_neighbors=1)])
                     self.assertEqual(engine.search(plan).hits, [{"id": "neighbor", "score": 0.0, "rank": 1}])
 
     def test_confirmed_state_blocks_ties_or_generation_mismatch_without_using_cached_state(self):
         from fabric_search._indexing.kql import state_query
         client, conn = self.make(rows=self.rows(1))
         engine = client._rt.engine
-        search = lambda: list(client.search(vector_queries=[VectorizedQuery(vector=[0.1] * DIM)], top=1))
+        search = lambda: list(client.search(vector_queries=[VectorQuery(vector=[0.1] * DIM)], top=1))
         self.assertEqual(len(search()), 1)
         csl = next(q for q, _ in conn.queries if "VecState" in q)
         self.assertEqual(csl, state_query(engine.names(client._index(), "contentVector")))
@@ -754,7 +732,7 @@ class TestEventhouseEngine(unittest.TestCase):
             return old(csl, params)
 
         conn.handler = respond
-        q = VectorizedQuery(vector=[0.1] * DIM)
+        q = VectorQuery(vector=[0.1] * DIM)
         with self.assertRaises(HttpResponseError) as raised:
             list(c.search(vector_queries=[q], top=1))
         self.assertIs(raised.exception, err)
@@ -765,7 +743,7 @@ class TestEventhouseEngine(unittest.TestCase):
         idx, _ = ordered_fixture()
         idx.fields[-1].name = "task-priority"
         client._index_def = idx
-        vector = VectorizedQuery(vector=[0.2] * DIM, k_nearest_neighbors=12)
+        vector = VectorQuery(vector=[0.2] * DIM, k_nearest_neighbors=12)
         list(client.search("apple", vector_queries=[vector], order_by=["task-priority desc"],
                            select=["id"], top=3))
         csl, params = conn.queries[-1]
@@ -788,7 +766,7 @@ class TestEventhouseEngine(unittest.TestCase):
 
     def test_ordered_direct_browse_and_keyword_paging_reauthorize_projection(self):
         from fabric_search._query.odata import Principals
-        from fabric_search._search_client import _ReadPolicy
+        from fabric_search._security.permissions import ReadPolicy
 
         idx, rows = ordered_fixture()
         idx.fields.append(SearchField(name="owners", type="Collection(Edm.String)",
@@ -811,11 +789,11 @@ class TestEventhouseEngine(unittest.TestCase):
             self.assertIn("fvs_source | where (array_length(set_intersect(todynamic(owners)", csl)
             return [[{"id": "c"}], [{"_ambiguous": 0}]]
 
-        c = SearchClient("memory://", "docs", None, index_definition=idx,
-                         fabric_engine=EventhouseEngine(FakeKusto(response)), page_size=2)
+        c = SearchClient(None, "docs", None, index_definition=idx,
+                         engine=EventhouseEngine(FakeKusto(response)), page_size=2)
         # The fake returns oracle results; query-shape assertions independently check backend work.
         from unittest.mock import patch
-        with patch.object(c._rt, "resolve_policy", return_value=_ReadPolicy(security=policy, protected=True)):
+        with patch.object(c._rt, "resolve_policy", return_value=ReadPolicy(security=policy, protected=True)):
             for text in ("*", "apple"):
                 with self.subTest(text=text):
                     p = c.search(text, order_by="priority desc, id asc", filter="category eq 'visible'",
@@ -860,10 +838,10 @@ class TestEventhouseEngine(unittest.TestCase):
                     [{"_ambiguous": 0}]]
 
         conn = FakeKusto(respond)
-        c = SearchClient("memory://", "docs", None, index_definition=idx, fabric_engine=EventhouseEngine(conn),
+        c = SearchClient(None, "docs", None, index_definition=idx, engine=EventhouseEngine(conn),
                          max_window=5, reranker=overlap_reranker)
         p = c.search("apple", query_type="semantic", semantic_query="pear", order_by="priority desc",
-                     select=["id"], top=3, fabric_page_size=1)
+                     select=["id"], top=3, page_size=1)
         self.assertEqual([r["id"] for r in p], ["d", "e", "c"])
         self.assertNotIn("priority", p._plan.select)
         self.assertEqual(len(conn.queries), 1)
@@ -893,7 +871,7 @@ class TestEventhouseEngine(unittest.TestCase):
         conn.registry.append({"kind": "index", "name": "docs", "definition": idx.to_json(), "etag": "e1", "deleted": False})
         cred = StaticTokenCredential("app-token")
         client = SearchClient("https://x.kusto.fabric.microsoft.com", "docs", cred, database="db",
-                              fabric_engine=EventhouseEngine(conn), on_behalf_of=obo, page_size=10)
+                              engine=EventhouseEngine(conn), on_behalf_of=obo, page_size=10)
         client._rt.engine.conn.cred = TokenCache(cred)
         return client, conn
 
@@ -905,7 +883,7 @@ class TestEventhouseEngine(unittest.TestCase):
 
     def test_ivf_query_shape_parameters_and_parsing(self):
         client, conn = self.make(rows=self.rows())
-        paged = client.search(None, vector_queries=[VectorizedQuery(vector=[0.1] * DIM, k_nearest_neighbors=25)],
+        paged = client.search(None, vector_queries=[VectorQuery(vector=[0.1] * DIM, k_nearest_neighbors=25)],
                               top=25, include_total_count=True)
         pages = [list(p) for p in paged.by_page()]
         self.assertEqual([len(p) for p in pages], [10, 10, 5])
@@ -928,7 +906,7 @@ class TestEventhouseEngine(unittest.TestCase):
 
     def test_prefilter_hybrid_and_escaping(self):
         client, conn = self.make(rows=self.rows(5))
-        list(client.search("alpha bravo", vector_queries=[VectorizedQuery(vector=[0.2] * DIM, k_nearest_neighbors=50)],
+        list(client.search("alpha bravo", vector_queries=[VectorQuery(vector=[0.2] * DIM, k_nearest_neighbors=50)],
                            filter="category eq 'it''s' and year ge 2024", top=5))
         csl = [q for q in conn.queries if "page_ids" in q[0]][0][0]
         for frag in ("fvs_v0_allowed = fvs_source | where", "fvs_v0_exact = fvs_v0_n <= 20000", "fvs_kw_idf", "fvs_kw_m",
@@ -1002,7 +980,7 @@ class TestEventhouseEngine(unittest.TestCase):
         synonyms = {"expansion": Synonyms.parse("portable => " + ", ".join(f"alt{i}" for i in range(20)))}
         main = "search.ismatch('portable','title')"
         own = "not search.ismatchscoring('portable','title')"
-        vector = VectorizedQuery(vector=[0.1] * DIM, filter_override=own)
+        vector = VectorQuery(vector=[0.1] * DIM, filter=own)
         scoring = " ".join(f"term{i}" for i in range(13))
         plan = build_plan(idx, scoring, search_fields=["title"], filter=main, vector_queries=[vector])
         plan.security = Principals(("userIds",), ("fixture-reader",))
@@ -1028,12 +1006,12 @@ class TestEventhouseEngine(unittest.TestCase):
         from unittest.mock import Mock, patch
         from fabric_search._query.odata import Principals
         from fabric_search._query.plan_builder import build_plan
-        from fabric_search._search_client import _ReadPolicy
+        from fabric_search._security.permissions import ReadPolicy
 
         client, conn = self.make()
         idx, runtime = make_index(), client._rt
-        policy = _ReadPolicy(security=Principals(("userIds",), ("fixture-reader",)), protected=True)
-        req = VectorizableTextQuery(text="laptop")
+        policy = ReadPolicy(security=Principals(("userIds",), ("fixture-reader",)), protected=True)
+        req = VectorQuery(text="laptop")
         too_many = " ".join(f"term{i}" for i in range(65))
         oversized = build_plan(idx, filter=f"search.ismatch('{too_many}','title')", vector_queries=[req])
         oversized.rewrites = 1
@@ -1057,14 +1035,14 @@ class TestEventhouseEngine(unittest.TestCase):
 
     def test_no_index_yet_uses_exact(self):
         client, conn = self.make(state=False, rows=self.rows(3))
-        list(client.search(None, vector_queries=[VectorizedQuery(vector=[0.3] * DIM, k_nearest_neighbors=3)], top=3))
+        list(client.search(None, vector_queries=[VectorQuery(vector=[0.3] * DIM, k_nearest_neighbors=3)], top=3))
         csl = [q for q in conn.queries if "page_ids" in q[0]][0][0]
         self.assertNotIn("Centroids", csl)
         self.assertIn("series_cosine_similarity(fvs_q_v0, todynamic(contentVector))", csl)
 
     def test_missing_state_is_not_cached_and_nonabsence_propagates(self):
         client, conn = self.make(state=False, rows=self.rows(3))
-        search = lambda: list(client.search(vector_queries=[VectorizedQuery(vector=[0.3] * DIM)]))
+        search = lambda: list(client.search(vector_queries=[VectorQuery(vector=[0.3] * DIM)]))
         search()
         old = conn.handler
         conn.handler = lambda csl, params: [[state_row()]] if "VecState" in csl else old(csl, params)
@@ -1079,7 +1057,7 @@ class TestEventhouseEngine(unittest.TestCase):
 
     def test_stale_version_retries_once(self):
         client, conn = self.make(rows=self.rows(3), fail_first=True)
-        res = list(client.search(None, vector_queries=[VectorizedQuery(vector=[0.3] * DIM)], top=3))
+        res = list(client.search(None, vector_queries=[VectorQuery(vector=[0.3] * DIM)], top=3))
         self.assertEqual(len(res), 3)
         self.assertEqual(len([q for q in conn.queries if "page_ids" in q[0]]), 2)
 
@@ -1090,7 +1068,7 @@ class TestEventhouseEngine(unittest.TestCase):
             with self.assertRaises(NotImplementedError):
                 method([doc])
         self.assertEqual((conn.ingested, conn.cmds), ([], []))
-        client.upload_documents([doc], fabric_assume_new=True)
+        client.upload_documents([doc], new_keys_only=True)
         table, recs, mapping = conn.ingested[0]
         self.assertEqual((table, mapping), ("docs", "FvsJsonMapping"))
         self.assertEqual(recs[0]["contentVector"][0], 1.0)
@@ -1101,12 +1079,12 @@ class TestEventhouseEngine(unittest.TestCase):
     def test_obo_runs_query_as_user(self):
         obo = OnBehalfOf("tenant", "api-app", credential_factory=lambda assertion: StaticTokenCredential("obo:" + assertion))
         client, conn = self.make(rows=self.rows(3), obo=obo)
-        list(client.search(None, vector_queries=[VectorizedQuery(vector=[0.3] * DIM)], top=3,
-                           query_source_authorization="Bearer user-1"))
+        list(client.search(None, vector_queries=[VectorQuery(vector=[0.3] * DIM)], top=3,
+                           user_assertion="Bearer user-1"))
         self.assertIn("obo:user-1", conn.creds)
         before = len(conn.creds)
         with self.assertRaises(ClientAuthenticationError):
-            client.search(None, vector_queries=[VectorizedQuery(vector=[0.3] * DIM)], top=3)
+            client.search(None, vector_queries=[VectorQuery(vector=[0.3] * DIM)], top=3)
         self.assertEqual(len(conn.creds), before)
 
 
@@ -1144,88 +1122,40 @@ class TestHttpAndCredentials(unittest.TestCase):
 
 
 class TestKnowledgeBase(unittest.TestCase):
-
-    def test_minimal_retrieve_and_tier3_stubs(self):
-        from fabric_search.knowledgebases import (KnowledgeBaseRetrievalClient, KnowledgeBase, KnowledgeBaseMessage,
-                                                  KnowledgeBaseMessageTextContent, KnowledgeBaseRetrievalRequest,
-                                                  KnowledgeSourceReference, SearchIndexKnowledgeSource,
-                                                  SearchIndexKnowledgeSourceParameters, SearchIndexFieldReference)
+    def test_minimal_retrieve(self):
+        from fabric_search.knowledgebases import KnowledgeBase, KnowledgeBaseClient, KnowledgeSource
         docs, _ = make_docs()
         engine = LocalEngine(make_index(), docs[:1000])
         conn = FakeKusto()
         conn.registry.append({"kind": "index", "name": "docs", "definition": make_index().to_json(), "etag": "e", "deleted": False})
-        ic = SearchIndexClient("https://x.kusto.fabric.microsoft.com", None, fabric_connection=conn)
-        ic.create_or_update_knowledge_source(SearchIndexKnowledgeSource(
-            name="ks1", search_index_parameters=SearchIndexKnowledgeSourceParameters(
-                search_index_name="docs", source_data_fields=[SearchIndexFieldReference(name="id"),
-                                                              SearchIndexFieldReference(name="title")])))
-        ic.create_or_update_knowledge_base(KnowledgeBase(name="kb", knowledge_sources=[KnowledgeSourceReference(name="ks1")]))
-        factory = lambda name: SearchClient("memory://", name, None, fabric_engine=engine, vectorizer=hashing_vectorizer,
+        ic = SearchIndexClient("https://x.kusto.fabric.microsoft.com", None, _connection=conn)
+        ic.create_or_update_knowledge_source(KnowledgeSource(name="ks1", index_name="docs", source_fields=["id", "title"]))
+        ic.create_or_update_knowledge_base(KnowledgeBase(name="kb", knowledge_sources=["ks1"]))
+        factory = lambda name: SearchClient(None, name, engine=engine, vectorizer=hashing_vectorizer,
                                             reranker=overlap_reranker)
-        kb = KnowledgeBaseRetrievalClient("https://x.kusto.fabric.microsoft.com", "kb", None, fabric_connection=conn,
-                                          fabric_search_client_factory=factory)
-        req = KnowledgeBaseRetrievalRequest(messages=[KnowledgeBaseMessage(
-            role="user", content=[KnowledgeBaseMessageTextContent(text="alpha bravo")])])
-        out = kb.retrieve(req)
-        self.assertTrue(out.references)
-        self.assertIsNotNone(out.references[0].reranker_score)
-        payload = json.loads(out.response[0].content[0].text)
-        self.assertEqual(set(payload[0]), {"ref_id", "id", "title"})
-        with self.assertRaises(ValueError):                      # medium effort needs a chat model
-            kb.retrieve(KnowledgeBaseRetrievalRequest(messages=req.messages, retrieval_reasoning_effort="medium"))
-        kb.close()
+        with KnowledgeBaseClient("https://x.kusto.fabric.microsoft.com", "kb", None, _connection=conn,
+                                 search_client_factory=factory) as kb:
+            out = kb.retrieve("alpha bravo")
+            self.assertTrue(out.references)
+            self.assertIsNotNone(out.references[0].reranker_score)
+            self.assertEqual(set(json.loads(out.text)[0]), {"ref_id", "id", "title"})
+            with self.assertRaises(ValueError):                      # medium effort needs a chat model
+                kb.retrieve("alpha bravo", reasoning_effort="medium")
 
 
 class TestIndexClient(unittest.TestCase):
-    def test_unsafe_writes_are_refused_before_any_command(self):
-        from fabric_search.knowledgebases import KnowledgeBase
-
+    def test_replacing_writes_are_refused_before_any_command(self):
         conn = FakeKusto()
-        with SearchIndexClient("https://x.kusto.fabric.microsoft.com", None, fabric_connection=conn) as ic:
-            for call in (
-                lambda: ic.create_or_update_knowledge_base(KnowledgeBase(name="kb", knowledge_sources=[]),
-                                                          match_condition="IfNotModified"),
-                lambda: ic.fabric_rotate_data_key("docs"),
-                lambda: ic.fabric_rotate_data_key("docs", reencrypt=False, retire_old_keys=True),
-                lambda: ic.delete_index("docs", fabric_drop_table=True),
-            ):
-                with self.assertRaises(FeatureNotSupportedError):
-                    call()
-        self.assertEqual((conn.cmds, conn.queries), ([], []))
-        eng = EventhouseEngine(conn)
-        with SearchClient("memory://", "docs", None, fabric_engine=eng) as direct:
+        with SearchClient(None, "docs", engine=EventhouseEngine(conn)) as direct:
             for write in (direct.upload_documents, direct.merge_documents, direct.merge_or_upload_documents):
                 with self.assertRaises(FeatureNotSupportedError):
                     write([{"id": "example"}])
         self.assertEqual((conn.cmds, conn.queries, conn.ingested), ([], [], []))
 
-    def test_fabric_job_workflow_stays_supported_by_default(self):
-        from fabric_search.indexes import SearchIndexerClient
-        from fabric_search.indexes.models import SearchIndexer
-
+    def test_registry_failure_is_not_ignored(self):
         conn = FakeKusto()
-        send = Mock(side_effect=[Response(202, {"location": "/instances/job"}, b""),
-                                 Response(200, {}, b'{"id":"job","status":"Completed"}'),
-                                 Response(202, {"location": "/instances/full"}, b"")])
-        conn.http = HttpPipeline(transport=send)
-        with SearchIndexerClient("memory://", StaticTokenCredential("fixture"),
-                                               fabric_connection=conn) as client:
-            client.create_or_update_indexer(SearchIndexer(
-                name="job", target_index_name="docs", fabric_workspace_id="workspace", fabric_item_id="item"))
-            self.assertEqual(client.run_indexer("job"), "job")
-            self.assertEqual(client.get_indexer_status("job").last_result.status, "success")
-            self.assertEqual(client.reset_indexer("job"), "full")
-        self.assertEqual([c.args[0] for c in send.call_args_list], ["POST", "GET", "POST"])
-        self.assertEqual(json.loads(send.call_args.args[3])["executionData"]["parameters"]["mode"]["value"], "full")
-
-    def test_admin_conditions_and_registry_failure_are_not_ignored(self):
-        conn = FakeKusto()
-        ic = SearchIndexClient("https://x.kusto.fabric.microsoft.com", None, fabric_connection=conn)
-        with self.assertRaises(NotImplementedError):
-            ic.create_or_update_index(make_index(), match_condition="IfNotModified")
-        self.assertEqual((conn.cmds, conn.queries), ([], []))
+        ic = SearchIndexClient("https://x.kusto.fabric.microsoft.com", None, _connection=conn)
         error = ClientAuthenticationError("denied", status_code=403, request_id="upstream")
-        from unittest.mock import Mock
         conn.query = Mock(side_effect=error)
         with self.assertRaises(ClientAuthenticationError) as caught:
             list(ic.list_indexes())
@@ -1234,7 +1164,7 @@ class TestIndexClient(unittest.TestCase):
     def test_create_get_list_delete(self):
         conn = FakeKusto(lambda csl, p: (_ for _ in ()).throw(HttpResponseError("Failed to resolve table 'docs'", status_code=400))
                          if "getschema" in csl else None)
-        ic = SearchIndexClient("https://x.kusto.fabric.microsoft.com", None, fabric_connection=conn)
+        ic = SearchIndexClient("https://x.kusto.fabric.microsoft.com", None, _connection=conn)
         idx = ic.create_index(make_index())
         self.assertTrue(idx.e_tag)
         self.assertTrue(any(c.startswith(".create-merge table docs (") for c in conn.cmds))
@@ -1243,16 +1173,16 @@ class TestIndexClient(unittest.TestCase):
         from fabric_search import ResourceExistsError
         with self.assertRaises(ResourceExistsError):
             ic.create_index(make_index())
-        toks = ic.analyze_text("docs", AnalyzeTextOptions(text="The Quick fox", analyzer_name="standard.lucene")).tokens
+        toks = ic.analyze_text("docs", text="The Quick fox", analyzer_name="standard.lucene")
         self.assertEqual([t.token for t in toks], ["the", "quick", "fox"])     # standard.lucene keeps stop words
-        toks = ic.analyze_text("docs", AnalyzeTextOptions(text="The runners were running", analyzer_name="en.lucene")).tokens
+        toks = ic.analyze_text("docs", text="The runners were running", analyzer_name="en.lucene")
         self.assertEqual([t.token for t in toks], ["runner", "run"])
         ic.delete_index("docs")
         self.assertEqual(list(ic.list_index_names()), [])
         self.assertFalse(any(c.startswith(".drop table") for c in conn.cmds))
         from fabric_search.indexes.models import SynonymMap
         ic.create_synonym_map(SynonymMap(name="syn", synonyms=["usa, united states", "colour => color"]))
-        self.assertEqual(ic.get_synonym_map_names(), ["syn"])
+        self.assertEqual([m.name for m in ic.list_synonym_maps()], ["syn"])
 
 
 class TestAsync(unittest.TestCase):
@@ -1264,8 +1194,8 @@ class TestAsync(unittest.TestCase):
         eng = LocalEngine(make_index(), docs[:800])
 
         async def main():
-            async with AsyncSearchClient("memory://", "docs", None, fabric_engine=eng, page_size=5) as c:
-                r = await c.search(None, vector_queries=[VectorizedQuery(vector=centers[1], k_nearest_neighbors=12)],
+            async with AsyncSearchClient(None, "docs", engine=eng, page_size=5) as c:
+                r = await c.search(None, vector_queries=[VectorQuery(vector=centers[1], k_nearest_neighbors=12)],
                                    top=12, include_total_count=True)
                 items = [x async for x in r]
                 return items, await r.get_count(), await c.get_document_count()
