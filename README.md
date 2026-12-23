@@ -49,13 +49,24 @@ for doc in client.search("how do I reset my password", filter="category eq 'acco
 - **[Search guides](docs/search/README.md):** indexes, queries, relevance, knowledge bases,
   [identity and security](docs/search/06-identity-and-security.md),
   [Foundry agents](docs/search/07-foundry-hosted-agent.md), [private network](docs/search/08-private-network.md),
-  [feature matrix](docs/search/12-feature-matrix.md) and [migration from 0.x](docs/search/13-migration.md)
+  [feature matrix](docs/search/12-feature-matrix.md), [SDK reference](docs/search/14-sdk-reference.md),
+  [search parameters](docs/search/15-search-parameters.md) and [migration from 0.x](docs/search/13-migration.md)
 - **Vector index:** [when to use it](docs/01-when-to-use.md), [architecture](docs/02-architecture.md), quick starts for an
   [Eventhouse](docs/03-quickstart-eventhouse.md) and a [Lakehouse](docs/04-quickstart-lakehouse.md),
   [retraining thresholds](docs/05-reindex-policy-and-thresholds.md), [validation](docs/06-validation.md),
   [operations and cost](docs/07-operations-security-cost.md), [effort presets](docs/08-effort-presets-and-warm-start.md)
-- **Lakehouse store without Spark:** [quick start](docs/04-quickstart-lakehouse.md)
+- **Lakehouse store without Spark:** [Lakehouse guide](docs/search/10-lakehouse.md#without-spark)
 - **Examples:** [samples](samples) and [notebooks](notebooks)
+
+## Documentation website
+
+The site publishes the public README, changelog, documentation guides and Foundry sample guide; maintainer and agent
+instruction files are intentionally excluded. Build the static site locally with
+`python -m pip install -r tools/requirements-site.txt` followed by
+`python tools/build_site.py build`. Run `python tools/build_site.py check` to verify the generated pages. After pushing
+the desired branch, publish it with `python tools/build_site.py publish --ref main` or run the `publish-docs` workflow.
+The workflow builds `site/_site` and deploys that artifact with GitHub Pages; set the repository's Pages source to
+**GitHub Actions** in Settings → Pages.
 
 ## Repository
 

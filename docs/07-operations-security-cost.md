@@ -48,27 +48,10 @@ Use a Fabric **Data pipeline** with notebook activities to chain 04 then 05 and 
 * **Query:** about `nlist + N·nprobe/nlist + tail` rows scored, instead of `N`. With `nlist = sqrt(N)` that is about `(1 + nprobe)·sqrt(N)`. For example, 10M rows, nlist 4096, nprobe 16: about 43,000 rows scored instead of 10,000,000 (about 230x less work).
 * **Ingest mode:** adds `batch_rows x nlist` similarity computations per ingestion batch.
 
-### Eventhouse layout: key-based pruning pending
-`EventhouseStore(partition_by_cluster=True)` still creates new index versions with a string
-`cluster_key` and a hash partitioning policy. Search uses numeric `cluster_id`
-for candidate discovery and after selecting the latest eligible revision. Column presence or
-partition policy alone does not verify that the key equals `tostring(cluster_id)` for every
-eligible row in the active generation, including newly written rows. If this invariant can be
-verified and maintained, a key predicate may be used only to discover candidates; the final probe
-test must remain numeric. Reinstall older stored search functions via guarded maintenance or
-rebuild to pick up this change. Do not assume extent skipping or a performance gain.
-
-Before enabling future key pruning, collect live evidence:
-
-1. `.show table <src>_VecIndex_vN extents | summarize extents = count(), rows = sum(RowCount)` and,
-   for the partitioned layout, `.show table <src>_VecIndex_vN policy partitioning` and
-   `.show database extents partitioning statistics` until the table is fully partitioned.
-2. Run the same 50 queries on both layouts, each preceded by `set query_results_cache_max_age = 0s;`.
-3. Compare `TotalCpu`, `ExtentsScanned`/`TotalExtents` and `MemoryPeak` from
-   `.show queries | where StartedOn > ago(1h) and Text has "_VecSearch" | project Duration, TotalCpu, ScannedExtentsStatistics, MemoryPeak`.
-4. Record scanned bytes and p50/p95 latency, cold and warm, and compare candidate IDs, final results
-   and recall (`mgr.validate()`) on the same generation, tail size and probes. Include documents
-   whose latest revision moved out of a probed cluster.
+### Eventhouse partitioning
+`EventhouseStore(partition_by_cluster=True)` creates index versions with a string `cluster_key` and a
+hash partitioning policy. Search currently discovers candidates by numeric `cluster_id`; it does not
+use `cluster_key` for pruning. Do not assume partitioning improves search performance.
 
 ### Duplicate index rows (Eventhouse)
 A re-ingested source row, or an ingest-mode update policy overlapping a scheduled partial index,

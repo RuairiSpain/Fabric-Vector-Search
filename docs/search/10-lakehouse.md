@@ -46,8 +46,8 @@ can open the notebook can also read the table directly.
 ## Without Spark
 
 `DeltaLakehouseStore` builds and searches the same kind of index with delta-rs and DuckDB in a Fabric Python notebook,
-with int8 or binary NumPy codes. See the
-[Lakehouse quick start](../04-quickstart-lakehouse.md).
+with compressed NumPy codes. The [vector-index Lakehouse quick start](../04-quickstart-lakehouse.md) uses Spark and
+does not cover this store.
 
 ## Accelerated shortcut
 

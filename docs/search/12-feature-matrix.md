@@ -1,7 +1,10 @@
 # 12. Feature matrix
 
-**EH** is an index in an Eventhouse, **Spark** a Lakehouse index read by the Spark engine, **Memory** an index made with
-`from_documents`. The last column names the tests that cover the feature; `tests/test_docs.py` checks that they exist.
+**EH**, **Spark** and **Memory** are search execution backends, not data source kinds: EH is an Eventhouse index,
+Spark is a Lakehouse index read by `SparkEngine`, and Memory is the in-process `LocalEngine` used by
+`SearchClient.from_documents`. The ingestion table below lists source kinds. `DeltaLakehouseStore` is another
+current Lakehouse vector-index store, used through `VectorIndexManager` rather than as a `SearchClient` engine.
+The last column names the tests that cover the feature; `tests/test_docs.py` checks that they exist.
 The tests use a simulated Eventhouse, real Spark with Delta tables, and in-memory data. **No feature has been run
 against a live Eventhouse, Fabric workspace or Foundry project yet.**
 

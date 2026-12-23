@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Python vector, keyword and hybrid search for Microsoft Fabric.">
+  <link rel="icon" type="image/png" href="{{ROOT}}/assets/falcon.png">
+  <link rel="stylesheet" href="{{ROOT}}/assets/site.css">
+  <title>{{TITLE}} · Fabric Vector Search</title>
+</head>
+<body>
+  <header class="mobile-header">
+    <button class="menu-button" type="button" aria-expanded="false" aria-controls="sidebar">Menu</button>
+    <a class="brand" href="{{ROOT}}/index.html">
+      <img src="{{ROOT}}/assets/falcon.png" alt="" width="34" height="34">
+      <span>Fabric Vector Search</span>
+    </a>
+  </header>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebar">
+      <a class="brand sidebar-brand" href="{{ROOT}}/index.html">
+        <img src="{{ROOT}}/assets/falcon.png" alt="" width="42" height="42">
+        <span>Fabric Vector Search</span>
+      </a>
+      <nav aria-label="Documentation">
+        {{NAV}}
+      </nav>
+      <a class="github-link" href="https://github.com/RuairiSpain/Fabric-Vector-Search">View on GitHub ↗</a>
+    </aside>
+    <main class="content">
+      {{HERO}}
+      <article>
+        {{CONTENT}}
+      </article>
+      <footer>
+        <span>fabric-search · MIT · Beta</span>
+        <a href="https://github.com/RuairiSpain/Fabric-Vector-Search">Source on GitHub</a>
+      </footer>
+    </main>
+  </div>
+  <script>
+    const menuButton = document.querySelector(".menu-button");
+    const sidebar = document.querySelector(".sidebar");
+    menuButton?.addEventListener("click", () => {
+      const open = sidebar.classList.toggle("open");
+      menuButton.setAttribute("aria-expanded", String(open));
+    });
+  </script>
+  <script type="module">
+    import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.esm.min.mjs";
+    mermaid.initialize({ startOnLoad: true, securityLevel: "strict", theme: "neutral" });
+  </script>
+</body>
+</html>
