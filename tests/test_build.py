@@ -97,6 +97,16 @@ class TestBuild(BuildCase):
         last = self.client.get_index_status("docs")["last_build"]
         self.assertEqual((last.status, last.document_count), ("success", result.document_count))
 
+    def test_a_small_index_is_not_trained_automatically(self):
+        self.create()
+        with patch.object(SearchIndexClient, "_spark", return_value=object()), \
+                patch.object(SearchIndexClient, "get_vector_index_manager",
+                             side_effect=AssertionError("trained")) as manager:
+            result = self.build()
+        self.assertEqual(result.vector_index["vector"]["status"], "skipped")
+        self.assertIn("below 50000", result.vector_index["vector"]["reason"])
+        manager.assert_not_called()
+
     def test_a_rebuild_removes_deleted_rows_and_embeds_only_changed_text(self):
         self.create(chunked=False)
         rows = records()
@@ -504,6 +514,22 @@ class TestEmbeddingCache(unittest.TestCase):
             result = run_build(index, Reader(index.data_source, None, None), runner, LocalTarget(engine), cache=cache,
                                rows_per_batch=2)
             self.assertEqual((result.status, len(cache.data), len(embedder.texts)), ("failed", 2, expected))
+
+    def test_new_embeddings_are_cached_while_the_build_runs(self):
+        published = []
+
+        class Cache(MemoryEmbeddingCache):
+            def put_many(self, items):
+                published.append((len(items), len(embedder.texts)))
+                super().put_many(items)
+        index = make_index(chunked=False, records=records(5))
+        cache, engine, embedder = Cache(), LocalEngine(make_index(chunked=False), []), Embedder()
+        runner = SkillRunner(None, None, index.data_source.skills, embedder=embedder, cache=cache)
+        with patch.object(build_module, "CACHE_FLUSH_SIZE", 2):
+            result = run_build(index, Reader(index.data_source, None, None), runner, LocalTarget(engine), cache=cache,
+                               rows_per_batch=2)
+        self.assertEqual(result.status, "success", result.errors)
+        self.assertEqual(published, [(2, 2), (2, 4), (1, 5)])          # (published, embedded so far)
 
 
 def docx(text):

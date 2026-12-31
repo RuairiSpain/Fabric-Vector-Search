@@ -1,6 +1,7 @@
 # Changelog
 ## 1.0.0b1 (unreleased)
-One package, `fabric-search`, replaces `fabric-vecindex`, `fabric-vecsearch-preview` and `fvx-perf`. The API changed and there are no compatibility imports; see [Migration](docs/search/13-migration.md). Existing indexes keep working without a rebuild.
+
+- **Cheaper builds.** `build_index` caches new embeddings while it runs, not only at the end, and `train="auto"` skips training below 50,000 documents instead of reporting a failed training.One package, `fabric-search`, replaces `fabric-vecindex`, `fabric-vecsearch-preview` and `fvx-perf`. The API changed and there are no compatibility imports; see [Migration](docs/search/13-migration.md). Existing indexes keep working without a rebuild.
 - **API.** `SearchClient`, `SearchIndexClient` and `KnowledgeBaseClient`, with async versions in `fabric_search.aio` and index training in `fabric_search.indexing`. Smaller models: one `VectorQuery`, `VectorSearchProfile`, `SemanticConfiguration` and `ScoringFunction`. `odata()` inserts values into filters.
 - **Ingestion.** `build_index` replaces indexers and skillsets. It fills a new table and swaps it in at once, embeds only changed text, and runs Python functions marked with `@skill`.
 - **Identity.** `user_id=` filters by a user's permissions with the application's identity; `user_token=` and `user_assertion=` run the query as the user. A user argument without a value is an error and never searches as the application.
