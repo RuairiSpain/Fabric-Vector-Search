@@ -115,7 +115,8 @@ Eventhouse transaction (`.rename tables`). Searches see the old documents until 
 A build that fails changes nothing. Deleted rows disappear because the new table does not contain them.
 
 - **Cost.** Embeddings are kept in the table `<index>_embcache`, keyed by the model settings and the exact text, so
-  a rebuild sends only new or changed text to the model. The rest of the source is read and written again.
+  a rebuild sends only new or changed text to the model. New embeddings are cached while the build runs, so a build
+  that is interrupted keeps most of them. The rest of the source is read and written again.
 - **Empty source.** A source without rows fails the build. Pass `allow_empty=True` if that is what you expect.
 - **One at a time.** A build claims the index in the registry. A second build of the same index stops with an error.
 - **Permissions.** The swap needs *Admin* on the KQL database.
@@ -139,7 +140,8 @@ this way are lost at the next build unless the source has them too.
 Without a trained index, vector queries compare every row. That is exact and is fast enough for small tables.
 Train an approximate index when queries become slow:
 
-- In a notebook with Spark, `build_index` trains one after each build (`train="auto"`).
+- In a notebook with Spark, `build_index` trains one after each build (`train="auto"`) when it wrote at least
+  50,000 documents. Smaller indexes use exact search and are not trained.
 - `indexes.get_vector_index_manager("docs").maintain()` adds new rows and retrains when the
   [thresholds](../05-reindex-policy-and-thresholds.md) say so. Schedule it when you append documents.
 

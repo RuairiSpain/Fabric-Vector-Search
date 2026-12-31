@@ -20,6 +20,7 @@ from .reader import apply_field_mappings, file_key
 from .skills import SkillRunner, _float32_vector
 
 ROWS_PER_BATCH = 50
+CACHE_FLUSH_SIZE = 500                         # new embeddings held in memory before they are cached
 MAX_ERRORS = 100
 TABLE_MARK = "fabric-search documents"         # docstring of the tables that the SDK created
 
@@ -131,6 +132,13 @@ def run_build(index: SearchIndex, reader, runner: SkillRunner, target, *, cache=
         if ds.max_failed_items != -1 and failed > ds.max_failed_items:
             raise BuildFailed(f"{failed} source rows failed (max_failed_items={ds.max_failed_items})")
 
+    cache_warnings: List[str] = []
+
+    def flush_cache():
+        if new_embeddings and cache is not None:
+            publish(cache, new_embeddings, cache_warnings)
+        new_embeddings.clear()
+
     def process(group):
         nonlocal written
         ready = []
@@ -156,6 +164,8 @@ def run_build(index: SearchIndex, reader, runner: SkillRunner, target, *, cache=
                 seen.add(d[key_name])
             out += docs
             new_embeddings.update(created)
+        if len(new_embeddings) >= CACHE_FLUSH_SIZE:
+            flush_cache()
         if out:
             target.write(out)
             written += len(out)
@@ -188,9 +198,9 @@ def run_build(index: SearchIndex, reader, runner: SkillRunner, target, *, cache=
         errors.insert(0, {"key": None, "message": str(e)})
     except HttpResponseError as e:
         errors.insert(0, {"key": None, "message": f"{type(e).__name__}: {e}"})
-    if new_embeddings and cache is not None:
-        publish(cache, new_embeddings, warnings)       # paid for, so kept even when the build failed
+    flush_cache()                                      # paid for, so kept even when the build failed
     warnings += target.warnings
+    warnings += dict.fromkeys(cache_warnings)          # after the swap warnings, so they are never crowded out
     return IndexBuildResult(status=status, row_count=rows, document_count=written if status == "success" else 0,
                             failed_count=failed, errors=errors[:MAX_ERRORS], warnings=warnings[:MAX_ERRORS],
                             embeddings_created=runner.embeddings_created, embeddings_reused=runner.embeddings_reused,

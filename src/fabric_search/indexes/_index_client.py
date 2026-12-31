@@ -227,6 +227,11 @@ def _changed_contents(old: SearchIndex, new: SearchIndex) -> List[str]:
     return out
 
 
+def _min_rows_for_index() -> int:
+    from .._indexing.config import IndexConfig  # its package imports NumPy
+    return IndexConfig().min_rows_for_index
+
+
 class SearchIndexClient:
     """Creates and manages the indexes of one KQL database.
 
@@ -490,7 +495,7 @@ class SearchIndexClient:
             target = EventhouseTarget(self._conn, index, cipher, lambda: self.get_index(index_name).e_tag)
             result = run_build(index, reader, runner, target, cache=cache, allow_empty=allow_empty)
             if result.status == "success":
-                result.vector_index = self._train(index, train)
+                result.vector_index = self._train(index, train, result.document_count)
             self._reg.put(BUILD_KIND, index_name, result_record(result))
         return result
 
@@ -504,7 +509,7 @@ class SearchIndexClient:
         from .._ingest.reader import active_spark
         return active_spark()
 
-    def _train(self, index: SearchIndex, train: str) -> Dict[str, Any]:
+    def _train(self, index: SearchIndex, train: str, rows: int) -> Dict[str, Any]:
         out: Dict[str, Any] = {}
         for f in index.vector_fields():
             profile = index.vector_profile(f)
@@ -516,6 +521,9 @@ class SearchIndexClient:
             elif self._spark() is None:
                 out[f.name] = {"status": "skipped", "reason": "no Spark session; searches compare every vector until "
                                                               "build_index() runs in a Fabric notebook"}
+            elif train == "auto" and rows < _min_rows_for_index():
+                out[f.name] = {"status": "skipped", "reason": f"{rows} rows is below {_min_rows_for_index()}: exact "
+                                                              "search is used and needs no vector index"}
             else:
                 try:
                     state = self.get_vector_index_manager(index.name, f.name).full_index(reason="build_index")
